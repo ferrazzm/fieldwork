@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+runtime/
+/Fieldwork.zip
+/Fieldwork.exe
+/Fieldwork-Linux

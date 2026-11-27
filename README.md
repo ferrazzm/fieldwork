@@ -1,0 +1,27 @@
+# Fieldwork
+
+## Run from source
+
+Use Python 3.12 with Tk available. In a virtual environment run `python -m pip install -r requirements.txt` and then `python viewer/viewer.py`. From the viewer directory run `python -m unittest test_fields test_viewer` in a graphical session.
+
+## Portable release
+
+Extract the entire ZIP. On 64-bit Intel or AMD Windows 10/11, open **Fieldwork.exe**. On 64-bit Intel or AMD Ubuntu Desktop 22.04 or newer, open **Fieldwork-Linux**, or run **bash fieldwork.sh**. Both builds include the Python runtime, HDF5 reader, plotting engine and math fonts. The application starts with an empty file browser and works offline.
+
+## Read a field
+
+Open a local HDF5 file and select a dataset in the tree. Three-dimensional fields default to **(z, r, t)**, and two-dimensional profile histories to **(z, t)**. A 2D field with a dimension labelled r or y is treated as a static map. Use Settings to change an axis assignment, attach coordinate arrays, set fixed indices for extra dimensions, or change spatial stride. Attached HDF5 numeric dimension scales supply physical coordinates. Unlabelled dimensions use sample indices.
+
+**First index** and **Last index** select a zero-based, inclusive time window. Press Apply or Enter. Both the contour and the spatial profile show the arithmetic mean of finite values at each cell across the selected time steps. Equal indices show one step. The file opens at step 0. Time reduction reads bounded blocks. Spatial stride samples the spatial grid for large plots, while retaining every selected time step.
+
+- **Contour** shows the filled 2D field over the entire plotting area. Jet is the initial palette. Choose a different palette in Settings to save your preference. Check **Log contour** to mask nonpositive values and color the plot logarithmically. Set **Contour lines** to a number from 0 to 100 and press Enter. Clicking the map sets the point used for axial and radial profiles and the time trace.
+- **Profile** shows a full-size axial or radial cut through the time-averaged field. A (z, t) dataset yields a time-averaged axial curve directly. Type a cut index and press Enter to move it. Clicking twice on a spatial profile measures a spatial interval. Choose **Time trace** for a signal at the selected point, click the first time index, then click the last. The second click applies the window to both plots. The shaded range marks the applied interval, and a green segment shows its mean when both endpoints differ. A standalone time vector supports the same range picking. Time-trace previews may thin the displayed samples above 150,000 time steps. The computed mean uses every selected step.
+- **Array table** displays raw HDF5 values in a paged grid. Choose dimensions for the rows and columns, or click **Transpose** to exchange them. **Indices** are always in file order; enter one per dimension to set the displayed page and fixed slice. In a (z, r, t) dataset with z and r displayed, the third index selects the raw time step. Choose General, Scientific or Fixed and set the digit count. Copy a page as tab-separated data or use Plot series to overlay raw rows or columns.
+
+The toolbar on each plot supports pan, zoom and figure export. Plot labels use bundled Computer Modern math fonts and LaTeX-style typesetting through Matplotlib MathText. Export field saves the displayed reduced data, coordinates and time window as NPZ. Export CSV saves the active curve and its selection.
+
+## Verification and components
+
+The source and numerical and GUI tests are in the viewer folder. From a graphical Linux session run `bash fieldwork.sh --self-test`. The Windows console diagnostic can be run explicitly using `runtime\win\python.exe -I -B viewer\start.py --self-test`. For ordinary Windows use, Fieldwork.exe starts the graphical Python runtime.
+
+Includes CPython 3.12.12 (Astral python-build-standalone 20251014), h5py 3.14.0, NumPy 2.2.6, Matplotlib 3.10.6 and their dependencies. The optional Linux Xft-enabled Tk/Tcl libraries are from Debian; notices accompany the bundled libraries.
