@@ -1,0 +1,659 @@
+"""Fieldwork desktop HDF5 viewer."""
+import csv
+import json
+import math
+import os
+import queue
+import re
+import sys
+import threading
+from dataclasses import asdict
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+import h5py
+import numpy as np
+import matplotlib as mpl
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+from matplotlib.colors import Normalize, LogNorm
+from matplotlib.figure import Figure
+from PIL import Image, ImageTk
+
+from fields import Selection, axis_info, field, string
+from grid import ArrayGrid
+
+ASSETS=Path(__file__).resolve().parent
+INK="#1c2442"
+MUTED="#60708a"
+ACCENT="#4144b5"
+PALE="#f1f3fa"
+PALETTES=("jet","viridis","plasma","magma","cividis","turbo","coolwarm","gray")
+mpl.rcParams.update({"mathtext.fontset":"cm","axes.formatter.use_mathtext":True,"axes.spines.top":False,
+                     "axes.spines.right":False,"axes.edgecolor":"#bac3d3","axes.labelcolor":INK,
+                     "xtick.color":MUTED,"ytick.color":MUTED,"axes.labelsize":13,"axes.labelpad":6,
+                     "figure.facecolor":"white","savefig.bbox":"tight"})
+
+
+def math_label(name,unit=""):
+    # Keep HDF5 names literal inside math text; handle conventional subscripts separately.
+    symbols={"z":"z","r":"r","t":"t","time":"t","n_e":r"n_{e}","T_e":r"T_{e}","J_z":r"J_{z}"}
+    def literal(value):
+        # MathText supports a smaller alphabet than LaTeX; avoid interpreting input as commands.
+        text=re.sub(r"[^\w .+−/%°⁰¹²³⁴⁵⁶⁷⁸⁹⁻-]"," ",str(value),flags=re.UNICODE)
+        return r"\mathrm{"+text.replace("_",r"\_").replace(" ",r"\,").replace("%",r"\%")+"}"
+    body=symbols[name] if name in symbols else literal(name)
+    if name not in symbols and re.fullmatch(r"[A-Za-z]_[a-zA-Z0-9]+",name):
+        base,sub=name.split("_",1)
+        body=base+"_{"+literal(sub)+"}"
+    if unit:
+        supers=str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺","0123456789-+")
+        parts=re.split(r"(?:\^\{?([+-]?\d+)\}?|([⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+))",unit)
+        unit_tex=""
+        for i,part in enumerate(parts):
+            if not part:continue
+            unit_tex+=literal(part) if i%3==0 else "^{"+part.translate(supers)+"}"
+        body+=r"\;["+unit_tex+"]"
+    return "$"+body+"$"
+
+
+def labeled_entry(parent,label,var,width=6):
+    ttk.Label(parent,text=label).pack(side="left",padx=(8,3))
+    entry=ttk.Entry(parent,textvariable=var,width=width)
+    entry.pack(side="left")
+    return entry
+
+
+def dropdown(parent,var,values,callback,width=13):
+    w=ttk.Combobox(parent,textvariable=var,values=values,width=width,state="readonly")
+    w.bind("<<ComboboxSelected>>",lambda e:callback())
+    return w
+
+
+class PlotPanel(ttk.Frame):
+    def __init__(self,parent):
+        super().__init__(parent,padding=(10,8))
+        self.controls=ttk.Frame(self);self.controls.pack(fill="x",pady=(1,9))
+        self.fig=Figure(figsize=(6.4,4.2),layout="constrained")
+        self.canvas=FigureCanvasTkAgg(self.fig,self)
+        self.toolbar=NavigationToolbar2Tk(self.canvas,self,pack_toolbar=False)
+        self.toolbar.pack(side="bottom",fill="x")
+        widget=self.canvas.get_tk_widget()
+        widget.pack(fill="both",expand=True)
+        widget.bind("<Map>",lambda e:self.after_idle(self.fit),add="+")
+        self.ax=None
+
+    def fit(self):
+        w=self.canvas.get_tk_widget()
+        if w.winfo_width()>1 and w.winfo_height()>1:
+            self.fig.set_size_inches(w.winfo_width()/self.fig.dpi,w.winfo_height()/self.fig.dpi,forward=False)
+            self.canvas.draw_idle()
+
+    def reset(self):
+        self.fig.clear();self.ax=None
+        self.toolbar.update()
+
+    def note(self,text):
+        self.reset()
+        self.fig.text(.5,.5,text,ha="center",va="center",color=MUTED,wrap=True)
+        self.canvas.draw_idle()
+
+
+class Viewer:
+    def __init__(self,root):
+        self.root=root
+        root.title("Fieldwork")
+        scale=max(1,root.winfo_fpixels("1i")/96)
+        width=min(round(1200*scale),int(root.winfo_screenwidth()*.96))
+        height=min(round(790*scale),int(root.winfo_screenheight()*.90))
+        root.geometry(f"{width}x{height}");root.minsize(min(width,round(900*scale)),min(height,round(600*scale)))
+        self.file=self.ds=self.result=self.cancel=None
+        self.items={};self.serial=0;self.queue=queue.Queue()
+        self.axes=[];self.roles=[];self.fixed=[];self.member="";self.scalar_mean=None
+        self.pending=None;self.spatial_range=None;self.trace_cache=None
+        self.config_file=Path(os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME") or (Path.home()/".config"))/"Fieldwork"/"display.json"
+        try:palette=json.loads(self.config_file.read_text()).get("palette","jet")
+        except (OSError,ValueError,AttributeError):palette="jet"
+        self.palette=tk.StringVar(value=palette if palette in PALETTES else "jet")
+        self.lo=tk.StringVar(value="0");self.hi=tk.StringVar(value="0")
+        self.lines=tk.StringVar(value="0");self.stride=tk.StringVar(value="1")
+        self.kind=tk.StringVar(value="Axial profile");self.cut=tk.StringVar(value="0")
+        self.log=tk.BooleanVar();self.line_log=tk.BooleanVar();self.x_log=tk.BooleanVar()
+        self.status=tk.StringVar(value="Ready")
+        self.title=tk.StringVar(value="Open an HDF5 file")
+        self.details=tk.StringVar();self.filename=tk.StringVar(value="No file open")
+        self.selection_text=tk.StringVar()
+        self.style()
+        dpi=max(1,root.winfo_fpixels("1i")/96)
+        mark=Image.open(ASSETS/"mark256.png")
+        self.icon=ImageTk.PhotoImage(mark.resize((int(38*dpi),int(38*dpi)),Image.Resampling.LANCZOS))
+        root.iconphoto(True,tk.PhotoImage(master=root,file=str(ASSETS/"mark128.png")))
+        top=tk.Frame(root,bg="#14182f");top.pack(fill="x")
+        tk.Label(top,image=self.icon,bg="#14182f").pack(side="left",padx=(18,10),pady=10)
+        tk.Label(top,text="Fieldwork",fg="white",bg="#14182f",font=(self.font,19,"bold")).pack(side="left")
+        ttk.Button(top,text="Open file…",command=self.open_dialog,style="Primary.TButton").pack(side="right",padx=18,pady=9)
+        ttk.Label(root,textvariable=self.status,style="Status.TLabel",padding=(16,5)).pack(side="bottom",fill="x")
+        body=ttk.Panedwindow(root,orient="horizontal");body.pack(fill="both",expand=True)
+        side=ttk.Frame(body,padding=(12,17));body.add(side,weight=0)
+        ttk.Label(side,text="File browser",style="Section.TLabel").pack(anchor="w")
+        ttk.Label(side,textvariable=self.filename,style="Muted.TLabel",wraplength=200).pack(anchor="w",pady=(2,10))
+        box=ttk.Frame(side);box.pack(fill="both",expand=True)
+        self.tree=ttk.Treeview(box,show="tree",selectmode="browse")
+        self.tree.column("#0",width=int(190*dpi),minwidth=int(115*dpi))
+        for orient,side_,dim,method in (("vertical","right","y",self.tree.yview),("horizontal","bottom","x",self.tree.xview)):
+            s=ttk.Scrollbar(box,orient=orient,command=method);s.pack(side=side_,fill=dim)
+            self.tree.configure(**{dim+"scrollcommand":s.set})
+        self.tree.pack(fill="both",expand=True)
+        self.tree.bind("<<TreeviewOpen>>",self.expand);self.tree.bind("<<TreeviewSelect>>",self.select)
+        main=ttk.Frame(body,padding=(16,15));body.add(main,weight=1)
+        hdr=ttk.Frame(main);hdr.pack(fill="x")
+        ttk.Label(hdr,textvariable=self.title,style="Title.TLabel").pack(side="left")
+        ttk.Button(hdr,text="Settings…",command=self.settings).pack(side="right")
+        ttk.Label(main,textvariable=self.details,style="Muted.TLabel").pack(anchor="w",pady=(1,10))
+        self.empty=ttk.Frame(main,padding=35);self.empty.pack(fill="both",expand=True)
+        center=ttk.Frame(self.empty);center.place(relx=.5,rely=.46,anchor="center")
+        self.hero=ImageTk.PhotoImage(mark.resize((int(76*dpi),int(76*dpi)),Image.Resampling.LANCZOS))
+        ttk.Label(center,image=self.hero).pack()
+        ttk.Label(center,text="Choose a file to explore",style="Title.TLabel").pack(pady=(14,8))
+        ttk.Button(center,text="Browse HDF5 files…",command=self.open_dialog,style="Primary.TButton").pack()
+        self.workspace=ttk.Frame(main)
+        timebar=ttk.Frame(self.workspace,padding=(6,7),style="Bar.TFrame");timebar.pack(fill="x",pady=(0,10))
+        ttk.Label(timebar,text="Time average",style="Section.TLabel").pack(side="left",padx=(4,8))
+        self.time_controls=[]
+        for label,var in (("First index",self.lo),("Last index",self.hi)):
+            w=labeled_entry(timebar,label,var)
+            w.bind("<Return>",lambda e:self.compute())
+            self.time_controls.append(w)
+        w=ttk.Button(timebar,text="Apply",style="Primary.TButton",command=self.compute)
+        w.pack(side="left",padx=8);self.time_controls.append(w)
+        ttk.Button(timebar,text="Cancel",command=self.stop).pack(side="left")
+        self.time_info=tk.StringVar()
+        ttk.Label(timebar,textvariable=self.time_info,style="Muted.TLabel").pack(side="left",padx=9)
+        self.tabs=ttk.Notebook(self.workspace);self.tabs.pack(fill="both",expand=True)
+        self.map=PlotPanel(self.tabs);self.line=PlotPanel(self.tabs)
+        self.grid=ArrayGrid(self.tabs,self.status.set)
+        for panel,name in ((self.map,"Contour"),(self.line,"Profile"),(self.grid,"Array table")):
+            self.tabs.add(panel,text=name)
+        c=self.map.controls
+        ttk.Checkbutton(c,text="Log contour",variable=self.log,command=self.draw_map).pack(side="left")
+        ttk.Label(c,text="Contour lines").pack(side="left",padx=(15,4))
+        w=ttk.Spinbox(c,from_=0,to=100,width=4,textvariable=self.lines,command=self.draw_map);w.pack(side="left")
+        w.bind("<Return>",lambda e:self.draw_map())
+        ttk.Button(c,text="Export field…",command=self.export_field).pack(side="right")
+        c=self.line.controls
+        self.kindbox=dropdown(c,self.kind,(),self.change_kind,14);self.kindbox.pack(side="left")
+        self.cut_label=ttk.Label(c,text="Cut index");self.cut_label.pack(side="left",padx=(10,3))
+        self.cut_entry=w=ttk.Entry(c,textvariable=self.cut,width=6);w.pack(side="left");w.bind("<Return>",lambda e:self.change_cut())
+        self.cut_button=ttk.Button(c,text="Set",command=self.change_cut);self.cut_button.pack(side="left",padx=3)
+        ttk.Checkbutton(c,text="Log X",variable=self.x_log,command=self.draw_line).pack(side="left",padx=(8,0))
+        ttk.Checkbutton(c,text="Log Y",variable=self.line_log,command=self.draw_line).pack(side="left",padx=8)
+        ttk.Button(c,text="Export CSV…",command=self.export_line).pack(side="right")
+        ttk.Label(self.line,textvariable=self.selection_text,style="Muted.TLabel").pack(side="bottom",before=self.line.toolbar,fill="x",pady=3)
+        self.map.canvas.mpl_connect("button_press_event",self.click_map)
+        self.line.canvas.mpl_connect("button_press_event",self.click_line)
+        self.tabs.bind("<<NotebookTabChanged>>",lambda e:self.active_tab())
+        root.bind("<Control-o>",lambda e:self.open_dialog())
+        root.protocol("WM_DELETE_WINDOW",self.close)
+        self.timer=root.after(80,self.poll)
+
+    def style(self):
+        s=ttk.Style();s.theme_use("clam")
+        self.font="Segoe UI" if sys.platform=="win32" else "DejaVu Sans"
+        s.configure(".",background="white",foreground=INK,font=(self.font,10))
+        s.configure("TFrame",background="white");s.configure("Bar.TFrame",background="white")
+        s.configure("TButton",background="#edf0fa",borderwidth=0,padding=(10,6))
+        s.map("TButton",background=[("active","#dce2f5")])
+        s.configure("Primary.TButton",background=ACCENT,foreground="white",font=(self.font,10,"bold"))
+        s.map("Primary.TButton",background=[("active","#343798"),("disabled","#a1a5ba")])
+        s.configure("TNotebook.Tab",padding=(16,7),background=PALE)
+        s.map("TNotebook.Tab",background=[("selected",ACCENT)],foreground=[("selected","white")])
+        s.configure("Title.TLabel",font=(self.font,18,"bold"));s.configure("Section.TLabel",font=(self.font,11,"bold"))
+        s.configure("Muted.TLabel",foreground=MUTED);s.configure("Status.TLabel",background=PALE,foreground=INK)
+        h=int(self.root.winfo_fpixels("1i")*.29)
+        s.configure("Treeview",background="white",fieldbackground="white",rowheight=h,borderwidth=0)
+        s.configure("Data.Treeview",font=("Consolas" if sys.platform=="win32" else "DejaVu Sans Mono",10))
+        s.configure("Treeview.Heading",background="#e5e9f4",padding=4)
+        s.map("Treeview",background=[("selected","#dce3ff")],foreground=[("selected","#121645")])
+
+    def open_dialog(self):
+        path=filedialog.askopenfilename(filetypes=[("HDF5 files","*.h5 *.hdf5 *.hdf *.he5"),("All files","*")])
+        if path:self.open(path)
+
+    def open(self,path):
+        try:f=h5py.File(path,"r")
+        except (OSError,ValueError) as exc:return messagebox.showerror("Open file",str(exc))
+        self.invalidate()
+        if self.file:self.file.close()
+        self.file=f;self.ds=None;self.filename.set(Path(path).name)
+        self.tree.delete(*self.tree.get_children());self.items.clear()
+        node=self.add("","/",f);self.populate(node);self.tree.item(node,open=True)
+        self.empty.pack_forget();self.workspace.pack(fill="both",expand=True)
+        self.tree.selection_set(node)
+    def add(self,parent,name,obj):
+        node = self.tree.insert(parent,"end",text=name)
+        self.items[node] = obj.name
+        if isinstance(obj,h5py.Group) and len(obj):
+            self.tree.insert(node,"end",text="…")
+        return node
+
+    def populate(self,node):
+        kids = self.tree.get_children(node)
+        if not kids or kids[0] in self.items:
+            return
+        self.tree.delete(*kids)
+        group = self.file[self.items[node]]
+        for name in group:
+            try:
+                obj = group[name]
+                child = self.add(node,name,obj)
+                # Preserve the access path for links, including external links.
+                self.items[child] = self.items[node].rstrip("/")+"/"+name
+            except (KeyError,OSError,RuntimeError):
+                self.tree.insert(node,"end",text=name+"  (unavailable)")
+
+    def expand(self,event):
+        node = self.tree.focus()
+        if node in self.items:
+            self.populate(node)
+
+
+    def invalidate(self):
+        self.stop();self.serial+=1;self.result=None;self.pending=None
+        self.spatial_range=None;self.trace_cache=None
+        self.z=self.r=0
+
+    def select(self,event=None):
+        selected=self.tree.selection()
+        if not selected or selected[0] not in self.items:return
+        obj=self.file[self.items[selected[0]]];self.invalidate()
+        self.ds=obj if isinstance(obj,h5py.Dataset) else None
+        self.roles=[];self.axes=axis_info(obj) if self.ds is not None and obj.shape is not None else []
+        self.title.set(obj.name.split("/")[-1] or "File overview")
+        self.details.set(obj.name+(f"    ·    {obj.shape}    ·    {obj.dtype}" if self.ds is not None else ""))
+        if self.ds is None or not self.axes or 0 in obj.shape or obj.dtype.kind not in "fiucb":self.grid.reset(self.ds,self.axes)
+        self.map.note("Select a field in the file browser.");self.line.note("Select a field in the file browser.")
+        for w in self.time_controls:w.configure(state="disabled")
+        self.time_info.set("");self.selection_text.set("")
+        if self.ds is None:
+            self.status.set("Choose a dataset in the file browser.");return
+        self.member=next((n for n in obj.dtype.names or () if obj.dtype[n].kind in "fiucb"),"")
+        if not self.axes or 0 in obj.shape or (obj.dtype.kind not in "fiucb" and not self.member):
+            self.tabs.select(self.grid);self.status.set("Raw dataset values");return
+        labels=[a[0].lower() for a in self.axes]
+        if obj.ndim>=3:
+            x,y,t=0,1,2
+        elif obj.ndim==2:
+            static=labels[1] in ("r","radial","radius","y")
+            x,y,t=0,1 if static else None,None if static else 1
+        else:x,y,t=0,None,None
+        self.roles=[x,y,t];self.fixed=[0]*obj.ndim
+        for d,label in ((x,"z"),(y,"r"),(t,"t")):
+            if d is not None and self.axes[d][0].startswith("dim "):
+                name=label if obj.ndim>1 else "index"
+                self.axes[d]=(name,*self.axes[d][1:])
+        self.grid.reset(obj,self.axes)
+        self.lo.set("0");self.hi.set("0");self.cut.set("0")
+        self.stride.set(str(max(1,math.ceil((math.prod(obj.shape[d] for d in (x,y) if d is not None)/240000)**(1/(2 if y is not None else 1))))))
+        self.prepare_roles()
+        self.tabs.select(self.map if y is not None else self.line)
+        self.compute()
+
+    def prepare_roles(self):
+        x,y,t=self.roles
+        time=t is not None or self.ds.ndim==1 and self.axes[0][0].lower() in ("time","times","t","index")
+        for w in self.time_controls:w.configure(state="normal" if time else "disabled")
+        n=self.ds.shape[t if t is not None else 0]
+        self.time_info.set(f"0–{n-1} inclusive" if time else "Static field")
+        kinds=(["Axial profile","Radial profile"] if y is not None else ["Spatial profile"])+(["Time trace"] if t is not None else [])
+        if time and self.ds.ndim==1:kinds=["Time trace"]
+        self.kindbox.configure(values=kinds);self.kind.set(kinds[0])
+        self.tabs.tab(self.map,state="normal" if y is not None else "disabled")
+
+    def stop(self):
+        if self.cancel:self.cancel.set()
+
+    def compute(self):
+        if not self.roles:return
+        x,y,t=self.roles
+        try:
+            s=Selection(x,y,t,int(self.lo.get()),int(self.hi.get()),tuple(self.fixed),int(self.stride.get()),member=self.member)
+            n=self.ds.shape[t if t is not None else 0]
+            if not 0<=s.start<=s.end<n:raise ValueError(f"Use 0 ≤ first ≤ last ≤ {n-1}.")
+            if s.stride<1:raise ValueError("Spatial stride must be positive.")
+        except ValueError as exc:self.status.set(str(exc));return
+        self.stop();self.serial+=1;serial=self.serial
+        evt=self.cancel=threading.Event();self.status.set("Reading field…")
+        src,path=self.ds.file.filename,self.ds.name
+        axes=list(self.axes);single_trace=self.trace_only()
+        self.pending=None
+        def work():
+            last=-1
+            def progress(p):
+                nonlocal last
+                n=int(100*p)
+                if n!=last:self.queue.put((serial,"progress",n));last=n
+            try:
+                scalar_mean=None
+                with h5py.File(src,"r") as f:
+                    obj=f[path]
+                    if single_trace:
+                        n=obj.shape[0]
+                        display_step=max(1,math.ceil(n/150000))
+                        source=obj.fields(s.member) if s.member else obj
+                        a=source[::display_step]
+                        if np.iscomplexobj(a):a=np.abs(a)
+                        coords=[np.arange(0,n,display_step)]
+                        total=0.;count=0
+                        for k in range(s.start,s.end+1,65536):
+                            if evt.is_set():raise InterruptedError
+                            end=min(s.end+1,k+65536)
+                            block=source[k:end]
+                            if np.iscomplexobj(block):block=np.abs(block)
+                            finite=block[np.isfinite(block)]
+                            total+=finite.sum(dtype=float);count+=finite.size
+                            progress((end-s.start)/(s.end-s.start+1))
+                        scalar_mean=total/count if count else np.nan
+                    else:
+                        a,coords=field(obj,s,axes,evt.is_set,progress)
+                if evt.is_set():raise InterruptedError
+                self.queue.put((serial,"result",((a,coords,s),scalar_mean)))
+            except InterruptedError:self.queue.put((serial,"error","Cancelled"))
+            except Exception as exc:self.queue.put((serial,"error",str(exc)))
+        threading.Thread(target=work,daemon=True).start()
+
+    def poll(self):
+        try:
+            while True:
+                serial,kind,value=self.queue.get_nowait()
+                if serial!=self.serial:continue
+                if kind=="progress":self.status.set(f"Reading field   {value}%")
+                elif kind=="error":self.status.set(value)
+                else:
+                    self.result,self.scalar_mean=value
+                    self.status.set(self.summary())
+                    self.active_tab()
+        except queue.Empty:pass
+        self.timer=self.root.after(80,self.poll)
+
+    def summary(self):
+        _,_,s=self.result
+        msg=f"Time mean · indices {s.start}–{s.end} inclusive · {s.end-s.start+1} sample{'s' if s.start!=s.end else ''}" if s.t is not None or self.trace_only() else "Static field"
+        if s.stride>1:msg+=f"    ·    spatial stride {s.stride}"
+        return msg
+
+    def trace_only(self):
+        return self.ds is not None and self.ds.ndim==1 and self.kind.get()=="Time trace"
+
+    def axis_label(self,d):
+        name,path,unit=self.axes[d]
+        return math_label(name,unit or ("index" if not path and name!="index" else ""))
+
+    def value_label(self):
+        return math_label(self.member or self.ds.name.rsplit("/",1)[-1],string(self.ds.attrs.get("units","")))
+
+    def active_tab(self):
+        if not self.result:return
+        tab=self.tabs.select()
+        if tab==str(self.map):self.draw_map()
+        elif tab==str(self.line):self.draw_line()
+
+    def draw_map(self):
+        p=self.map
+        if not self.result:return
+        a,coords,s=self.result
+        if a.ndim!=2:return p.note("This dataset has one spatial dimension. Open Profile.")
+        try:
+            count=int(self.lines.get())
+            if not 0<=count<=100:raise ValueError("Choose 0–100 contour lines.")
+            ok=np.isfinite(a)
+            if self.log.get():ok &= a>0
+            if not ok.any():raise ValueError("No positive finite values for a log contour." if self.log.get() else "No finite values in this selection.")
+            low,high=float(a[ok].min()),float(a[ok].max())
+            if low==high:
+                delta=abs(low)*.01 or 1.;low-=delta;high+=delta
+            norm=LogNorm(low,high) if self.log.get() else Normalize(low,high)
+            levels=norm.inverse(np.linspace(0,1,81));z,r=coords[1],coords[0]
+            arr=np.ma.array(a,mask=~ok)
+            p.reset();ax=p.ax=p.fig.add_subplot()
+            if min(a.shape)>1:
+                artist=ax.contourf(z,r,arr,levels=levels,cmap=self.palette.get(),norm=norm)
+                if count and np.ptp(a[ok])>0:ax.contour(z,r,arr,levels=norm.inverse(np.linspace(0,1,count+2)[1:-1]),colors=INK,linewidths=.55,alpha=.75)
+            else:artist=ax.pcolormesh(z,r,arr,cmap=self.palette.get(),norm=norm,shading="nearest")
+            ticks=norm.inverse(np.linspace(0,1,6))
+            bar=p.fig.colorbar(artist,ax=ax,pad=.025,ticks=ticks)
+            def tick_label(v):
+                number=f"{v:.3g}"
+                if "e" in number:
+                    coeff,power=number.split("e")
+                    return "$"+coeff+r"\times 10^{"+str(int(power))+"}$"
+                return "$"+number+"$"
+            bar.ax.set_yticklabels([tick_label(v) for v in ticks])
+            bar.set_label(self.value_label())
+            ax.set(xlabel=self.axis_label(s.x),ylabel=self.axis_label(s.y))
+            ax.plot(z[min(self.z,len(z)-1)],r[min(self.r,len(r)-1)],marker="+",ms=10,mew=1.5,color="white",clip_on=False)
+            p.fit();p.canvas.draw_idle()
+            extra=f"    ·    {np.sum(np.isfinite(a)&(a<=0))} nonpositive values masked" if self.log.get() else ""
+            self.status.set(self.summary()+extra)
+        except (ValueError,TypeError,IndexError) as exc:p.note(str(exc));self.status.set(str(exc))
+
+    def click_map(self,e):
+        if not self.result or self.map.toolbar.mode or e.inaxes is None or e.inaxes!=self.map.ax or e.button!=1:return
+        y,x=self.result[1]
+        self.z=int(np.argmin(abs(x-e.xdata)));self.r=int(np.argmin(abs(y-e.ydata)))
+        self.pending=None;self.spatial_range=None;self.trace_cache=None
+        self.cut.set(str((self.z if self.kind.get()=="Radial profile" else self.r)*self.result[2].stride))
+        self.draw_map()
+        self.status.set(self.summary()+f"    ·    Profile point z[{self.z*self.result[2].stride}], r[{self.r*self.result[2].stride}]")
+
+    def change_kind(self):
+        self.pending=None;self.spatial_range=None
+        self.cut.set(str((self.z if self.kind.get()=="Radial profile" else self.r)*(self.result[2].stride if self.result else 1)))
+        self.draw_line()
+
+    def change_cut(self):
+        if not self.result:return
+        try:
+            s=self.result[2]
+            axis=s.x if self.kind.get()=="Radial profile" or (self.kind.get()=="Time trace" and s.y is None) else s.y
+            if axis is not None:
+                i=int(self.cut.get())
+                if not 0<=i<self.ds.shape[axis]:raise ValueError("Cut index is outside the dataset.")
+                if i%s.stride:raise ValueError(f"Use a multiple of the displayed spatial stride ({s.stride}), or set stride 1 in Settings.")
+                if axis==s.x:self.z=i//s.stride
+                else:self.r=i//s.stride
+            self.trace_cache=None;self.draw_line()
+        except ValueError as exc:self.status.set(str(exc))
+
+    def line_data(self):
+        a,coords,s=self.result
+        k=self.kind.get()
+        if k=="Time trace":
+            if self.trace_only():
+                return coords[0],a,math_label("t","index")
+            key=list(s.fixed);key[s.x]=self.z*s.stride
+            if s.y is not None:key[s.y]=self.r*s.stride
+            cache=(tuple(key),s.t,s.member)
+            if self.trace_cache is None or self.trace_cache[0]!=cache:
+                n=self.ds.shape[s.t];step=max(1,math.ceil(n/150000))
+                key[s.t]=slice(None,None,step)
+                source=self.ds.fields(s.member) if s.member else self.ds
+                vals=source[tuple(key)]
+                self.trace_cache=(cache,np.arange(0,n,step),np.abs(vals) if np.iscomplexobj(vals) else vals)
+            return *self.trace_cache[1:], math_label("t","index")
+        if a.ndim==1:return coords[0],a,self.axis_label(s.x)
+        if k=="Radial profile":return coords[0],a[:,self.z],self.axis_label(s.y)
+        return coords[1],a[self.r,:],self.axis_label(s.x)
+
+    def draw_line(self):
+        if not self.result:return
+        p=self.line
+        try:
+            x,y,label=self.line_data();trace=self.kind.get()=="Time trace"
+            s=self.result[2]
+            p.reset();ax=p.ax=p.fig.add_subplot()
+            ok=np.isfinite(y) & np.isfinite(x)
+            if self.x_log.get():
+                ok &= x>0
+                if not ok.any():raise ValueError("No positive finite values for Log X.")
+                ax.set_xscale("log")
+            if self.line_log.get():
+                ok &= y>0
+                if not ok.any():raise ValueError("No positive finite values for Log Y.")
+                ax.set_yscale("log")
+            ax.plot(x,np.ma.array(y,mask=~ok),color=ACCENT,lw=1.6)
+            ax.set(xlabel=label,ylabel=self.value_label())
+            ax.grid(color="#dfe5ef",lw=.65);ax.set_axisbelow(True)
+            has_cut=s.y is not None or trace and s.t is not None
+            for control in (self.cut_entry,self.cut_button):
+                control.configure(state="normal" if has_cut else "disabled")
+            self.cut_label.configure(text="z index" if self.kind.get()=="Radial profile" or (trace and s.y is None) else "r index")
+            if trace:
+                left,right=s.start,s.end
+                if self.pending is not None:left=right=self.pending
+                ax.axvline(left,color="#b35b12",lw=1)
+                if left!=right:ax.axvspan(left,right,color="#e3a53e",alpha=.18);ax.axvline(right,color="#b35b12",lw=1)
+                if self.pending is None:
+                    a=self.result[0]
+                    mean=self.scalar_mean if self.trace_only() else (a[self.r,self.z] if a.ndim==2 else a[self.z])
+                    if mean is not None and np.isfinite(mean) and (not self.line_log.get() or mean>0):
+                        ax.hlines(mean,s.start-.25,s.end+.25,color="#008977",lw=2.5,label="Window mean")
+                        ax.legend(loc="best",frameon=False)
+                location=""
+                if s.t is not None:
+                    location=f"z[{self.z*s.stride}]"
+                    if s.y is not None:location+=f", r[{self.r*s.stride}]"
+                    location+="   ·   "
+                message=location+("Click the first time index, then the last to average." if self.pending is None else f"First time index {self.pending} selected. Click the last index.")
+            else:
+                message="Click twice to measure a spatial index range. Use Time trace to pick the averaging window."
+                if self.spatial_range:
+                    first,last=self.spatial_range;ax.axvspan(x[first],x[last],color=ACCENT,alpha=.13)
+                    ax.axvline(x[first],color=ACCENT,lw=1)
+                    message=f"Spatial indices {first*s.stride}–{last*s.stride}    ·    {x[first]:.6g} to {x[last]:.6g}"
+            self.selection_text.set(message)
+            self.status.set(self.summary())
+            p.fit();p.canvas.draw_idle()
+        except (ValueError,IndexError,TypeError,OSError) as exc:p.note(str(exc));self.status.set(str(exc))
+
+    def click_line(self,e):
+        if not self.result or self.line.toolbar.mode or e.button!=1 or e.inaxes is None or e.inaxes!=self.line.ax:return
+        trace=self.kind.get()=="Time trace"
+        if trace:
+            t=self.result[2].t
+            n=self.ds.shape[t if t is not None else 0]
+            i=int(np.clip(round(e.xdata),0,n-1))
+        else:i=int(np.argmin(abs(self.line_data()[0]-e.xdata)))
+        if self.pending is None:
+            self.pending=i
+            if trace:self.lo.set(str(i))
+            else:self.spatial_range=(i,i)
+            self.draw_line()
+        else:
+            first,last=sorted((self.pending,i));self.pending=None
+            if trace:
+                self.lo.set(str(first));self.hi.set(str(last));self.compute()
+            else:self.spatial_range=(first,last);self.draw_line()
+
+    def settings(self):
+        win=tk.Toplevel(self.root);win.title("Fieldwork settings");win.transient(self.root);win.grab_set()
+        p=ttk.Frame(win,padding=20);p.pack()
+        ttk.Label(p,text="Display settings",style="Section.TLabel").grid(row=0,column=0,columnspan=3,sticky="w",pady=(0,10))
+        palette=tk.StringVar(value=self.palette.get())
+        ttk.Label(p,text="Contour palette").grid(row=1,column=0,sticky="w")
+        ttk.Combobox(p,textvariable=palette,values=PALETTES,state="readonly",width=18).grid(row=1,column=1,sticky="w")
+        stride=tk.StringVar(value=self.stride.get())
+        choices=[];roles=[];coords=[];fixed=[]
+        row=2
+        member=tk.StringVar(value=self.member)
+        if self.roles:
+            ttk.Label(p,text="Spatial stride").grid(row=row,column=0,sticky="w")
+            ttk.Entry(p,textvariable=stride,width=10).grid(row=row,column=1,sticky="w");row+=1
+            choices=["None"]+[f"{i} · {a[0]}" for i,a in enumerate(self.axes)]
+            for name,d in zip(("Horizontal axis","Vertical axis","Time axis"),self.roles):
+                var=tk.StringVar(value=choices[d+1] if d is not None else "None");roles.append(var)
+                ttk.Label(p,text=name).grid(row=row,column=0,sticky="w")
+                ttk.Combobox(p,textvariable=var,values=choices if len(roles)>1 else choices[1:],state="readonly",width=18).grid(row=row,column=1,sticky="w");row+=1
+            for col,text in enumerate(("Dimension","Coordinate dataset","Fixed index")):
+                ttk.Label(p,text=text).grid(row=row,column=col,sticky="w",padx=2,pady=(10,3))
+            row+=1
+            for i,(name,path,unit) in enumerate(self.axes):
+                c,f=tk.StringVar(value=path),tk.StringVar(value=str(self.fixed[i]))
+                coords.append(c);fixed.append(f)
+                ttk.Label(p,text=name).grid(row=row,column=0,sticky="w")
+                ttk.Entry(p,textvariable=c,width=24).grid(row=row,column=1,sticky="w")
+                ttk.Entry(p,textvariable=f,width=7).grid(row=row,column=2,sticky="w");row+=1
+            if self.member:
+                ttk.Label(p,text="Compound member").grid(row=row,column=0,sticky="w")
+                ttk.Combobox(p,textvariable=member,values=[n for n in self.ds.dtype.names if self.ds.dtype[n].kind in "fiucb"],state="readonly").grid(row=row,column=1);row+=1
+        def save():
+            try:
+                if roles:
+                    new=[choices.index(v.get())-1 if v.get()!="None" else None for v in roles]
+                    used=[d for d in new if d is not None]
+                    if len(used)!=len(set(used)):raise ValueError("Each axis must use a different dimension.")
+                    if int(stride.get())<1:raise ValueError("Use a positive stride.")
+                    indices=[int(v.get()) for v in fixed]
+                    if any(not 0<=v<n for v,n in zip(indices,self.ds.shape)):raise ValueError("Fixed index outside the dataset.")
+                    axes=[]
+                    for i,c in enumerate(coords):
+                        path=c.get().strip();label=self.axes[i][0];unit=""
+                        if path:
+                            a=self.ds.file[path]
+                            if not isinstance(a,h5py.Dataset) or a.shape!=(self.ds.shape[i],) or a.dtype.kind not in "iuf":
+                                raise ValueError(f"Dimension {i} requires a numeric coordinate vector of length {self.ds.shape[i]}.")
+                            path=a.name;label=path.rsplit("/",1)[-1];unit=string(a.attrs.get("units",""))
+                        axes.append((label,path,unit))
+                    recalc=(new!=self.roles or indices!=self.fixed or axes!=self.axes or stride.get()!=self.stride.get() or member.get()!=self.member)
+                    if recalc:
+                        if new[2]!=self.roles[2]:self.lo.set("0");self.hi.set("0")
+                        self.roles=new;self.axes=axes;self.fixed=indices;self.stride.set(stride.get());self.member=member.get()
+                        self.invalidate();self.cut.set("0");self.prepare_roles()
+                        if new[1] is None:self.tabs.select(self.line)
+                else:recalc=False
+                self.palette.set(palette.get())
+                try:
+                    self.config_file.parent.mkdir(parents=True,exist_ok=True)
+                    self.config_file.write_text(json.dumps({"palette":self.palette.get()}))
+                except OSError:pass
+                win.destroy()
+                if recalc:self.compute()
+                else:self.active_tab()
+            except (KeyError,OSError,ValueError) as exc:messagebox.showerror("Settings",str(exc),parent=win)
+        ttk.Button(p,text="Save settings",command=save,style="Primary.TButton").grid(row=row,column=1,sticky="e",pady=(15,0))
+
+    def provenance(self):
+        return {"dataset":self.ds.name,"source":self.ds.file.filename,"axes":self.axes,"selection":asdict(self.result[2])}
+
+    def export_field(self):
+        if not self.result:return
+        dest=filedialog.asksaveasfilename(defaultextension=".npz",filetypes=[("NumPy archive","*.npz")])
+        if dest:
+            try:
+                a,coords,_=self.result
+                np.savez_compressed(dest,field=a,metadata=json.dumps(self.provenance()),**dict(zip(["y","x"] if a.ndim==2 else ["x"],coords)))
+                self.status.set("Saved "+dest)
+            except OSError as exc:self.status.set(str(exc))
+
+    def export_line(self):
+        if not self.result:return
+        dest=filedialog.asksaveasfilename(defaultextension=".csv",filetypes=[("CSV","*.csv")])
+        if dest:
+            try:
+                x,y,label=self.line_data()
+                meta=self.provenance();meta.update(profile=self.kind.get(),z_index=self.z*self.result[2].stride,r_index=self.r*self.result[2].stride)
+                with open(dest,"w",newline="",encoding="utf-8") as f:
+                    f.write("# "+json.dumps(meta)+"\n")
+                    w=csv.writer(f);w.writerow([label,self.ds.name]);w.writerows(zip(x,y))
+                self.status.set("Saved "+dest)
+            except (OSError,ValueError) as exc:self.status.set(str(exc))
+
+    def close(self):
+        self.stop()
+        if self.file:self.file.close()
+        self.root.after_cancel(self.timer)
+        self.root.destroy()
+
+
+if __name__=="__main__":
+    root=tk.Tk();viewer=Viewer(root)
+    if len(sys.argv)>1:viewer.open(sys.argv[1])
+    root.mainloop()
