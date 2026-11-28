@@ -1,4 +1,4 @@
-# Fieldwork
+# fieldwork
 
 ## Run from source
 
@@ -6,7 +6,7 @@ Use Python 3.12 with Tk available. In a virtual environment run `python -m pip i
 
 ## Portable release
 
-Extract the entire ZIP. On 64-bit Intel or AMD Windows 10/11, open **Fieldwork.exe**. On 64-bit Intel or AMD Ubuntu Desktop 22.04 or newer, open **Fieldwork-Linux**, or run **bash fieldwork.sh**. Both builds include the Python runtime, HDF5 reader, plotting engine and math fonts. The application starts with an empty file browser and works offline.
+Extract the entire ZIP. On 64-bit Intel or AMD Windows 10/11, open **fieldwork.exe**. On 64-bit Intel or AMD Ubuntu Desktop 22.04 or newer, open **fieldwork-Linux**, or run **bash fieldwork.sh**. The optional `python fieldwork.py` command starts the same portable application. Both builds include the Python runtime, HDF5 reader, plotting engine and math fonts. The application starts with an empty file browser and works offline.
 
 ## Read a field
 
@@ -22,6 +22,6 @@ The toolbar on each plot supports pan, zoom and figure export. Plot labels use b
 
 ## Verification and components
 
-The source and numerical and GUI tests are in the viewer folder. From a graphical Linux session run `bash fieldwork.sh --self-test`. The Windows console diagnostic can be run explicitly using `runtime\win\python.exe -I -B viewer\start.py --self-test`. For ordinary Windows use, Fieldwork.exe starts the graphical Python runtime.
+The source and numerical and GUI tests are in the viewer folder. From a graphical Linux session run `bash fieldwork.sh --self-test`. The Windows console diagnostic can be run explicitly using `runtime\win\python.exe -I -B viewer\start.py --self-test`. For ordinary Windows use, fieldwork.exe starts the graphical Python runtime.
 
 Includes CPython 3.12.12 (Astral python-build-standalone 20251014), h5py 3.14.0, NumPy 2.2.6, Matplotlib 3.10.6 and their dependencies. The optional Linux Xft-enabled Tk/Tcl libraries are from Debian; notices accompany the bundled libraries.

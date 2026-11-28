@@ -20,7 +20,7 @@ def main():
             env["LD_LIBRARY_PATH"] = os.path.join(folder, "runtime", "linux", "lib")
         return subprocess.call([binary, "-I", "-B", program] + sys.argv[1:], env=env)
     except OSError as error:
-        sys.stderr.write("Extract the complete Fieldwork folder before launching.\n")
+        sys.stderr.write("Extract the complete fieldwork folder before launching.\n")
         sys.stderr.write(str(error) + "\n")
         return 1
 
