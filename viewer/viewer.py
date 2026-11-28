@@ -1,4 +1,4 @@
-"""Fieldwork desktop HDF5 viewer."""
+"""fieldwork desktop HDF5 viewer."""
 import csv
 import json
 import math
@@ -101,7 +101,7 @@ class PlotPanel(ttk.Frame):
 class Viewer:
     def __init__(self,root):
         self.root=root
-        root.title("Fieldwork")
+        root.title("fieldwork")
         scale=max(1,root.winfo_fpixels("1i")/96)
         width=min(round(1200*scale),int(root.winfo_screenwidth()*.96))
         height=min(round(790*scale),int(root.winfo_screenheight()*.90))
@@ -129,7 +129,7 @@ class Viewer:
         root.iconphoto(True,tk.PhotoImage(master=root,file=str(ASSETS/"mark128.png")))
         top=tk.Frame(root,bg="#14182f");top.pack(fill="x")
         tk.Label(top,image=self.icon,bg="#14182f").pack(side="left",padx=(18,10),pady=10)
-        tk.Label(top,text="Fieldwork",fg="white",bg="#14182f",font=(self.font,19,"bold")).pack(side="left")
+        tk.Label(top,text="fieldwork",fg="white",bg="#14182f",font=(self.font,19,"bold")).pack(side="left")
         ttk.Button(top,text="Open file…",command=self.open_dialog,style="Primary.TButton").pack(side="right",padx=18,pady=9)
         ttk.Label(root,textvariable=self.status,style="Status.TLabel",padding=(16,5)).pack(side="bottom",fill="x")
         body=ttk.Panedwindow(root,orient="horizontal");body.pack(fill="both",expand=True)
@@ -554,7 +554,7 @@ class Viewer:
             else:self.spatial_range=(first,last);self.draw_line()
 
     def settings(self):
-        win=tk.Toplevel(self.root);win.title("Fieldwork settings");win.transient(self.root);win.grab_set()
+        win=tk.Toplevel(self.root);win.title("fieldwork settings");win.transient(self.root);win.grab_set()
         p=ttk.Frame(win,padding=20);p.pack()
         ttk.Label(p,text="Display settings",style="Section.TLabel").grid(row=0,column=0,columnspan=3,sticky="w",pady=(0,10))
         palette=tk.StringVar(value=self.palette.get())

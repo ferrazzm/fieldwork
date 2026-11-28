@@ -19,6 +19,6 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE prev,PWSTR args,int show) {
     PROCESS_INFORMATION pi={0};
     BOOL ok=CreateProcessW(exe,cmd,NULL,NULL,FALSE,0,NULL,NULL,&si,&pi);
     free(cmd);
-    if(!ok){MessageBoxW(NULL,L"Extract the entire Fieldwork ZIP and open Fieldwork.exe again.",L"Fieldwork",MB_ICONERROR);return 1;}
+    if(!ok){MessageBoxW(NULL,L"Extract the entire fieldwork ZIP and open fieldwork.exe again.",L"fieldwork",MB_ICONERROR);return 1;}
     CloseHandle(pi.hThread);CloseHandle(pi.hProcess);return 0;
 }

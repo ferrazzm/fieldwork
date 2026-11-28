@@ -1,4 +1,4 @@
-"""Bootstrap only inside Fieldwork's private runtime."""
+"""Bootstrap only inside fieldwork's private runtime."""
 from pathlib import Path
 import os
 import runpy
@@ -42,5 +42,5 @@ else:
         runpy.run_path(str(source / "viewer.py"), run_name="__main__")
     except Exception as error:
         if win:
-            ctypes.windll.user32.MessageBoxW(None, str(error), "Fieldwork could not start", 16)
+            ctypes.windll.user32.MessageBoxW(None, str(error), "fieldwork could not start", 16)
         raise

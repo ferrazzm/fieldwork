@@ -19,6 +19,6 @@ int main(int argc, char **argv) {
     args[1] = path;
     for (int i = 1; i < argc; ++i) args[i+1] = argv[i];
     execv(args[0], args);
-    perror("Fieldwork launcher");
+    perror("fieldwork launcher");
     return 1;
 }
