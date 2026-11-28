@@ -109,6 +109,7 @@ class Viewer:
         self.title=tk.StringVar(value="Open an HDF5 file")
         self.details=tk.StringVar();self.filename=tk.StringVar(value="No file open")
         self.selection_text=tk.StringVar()
+        self.reverse_indices=tk.BooleanVar(value=True)
         self.style()
         dpi=max(1,root.winfo_fpixels("1i")/96)
         mark=Image.open(ASSETS/"mark256.png")
@@ -165,7 +166,7 @@ class Viewer:
         c=self.map.controls
         ttk.Checkbutton(c,text="Log contour",variable=self.log,command=self.draw_map).pack(side="left")
         ttk.Label(c,text="Contour lines").pack(side="left",padx=(15,4))
-        w=ttk.Spinbox(c,from_=0,to=100,width=4,textvariable=self.lines,command=self.draw_map);w.pack(side="left")
+        w=index_spinbox(c,self.lines,self.draw_map,width=4);w.configure(to=100);w.pack(side="left")
         w.bind("<Return>",lambda e:self.draw_map())
         ttk.Button(c,text="Export field…",command=self.export_field).pack(side="right")
         c=self.line.controls
@@ -199,6 +200,16 @@ class Viewer:
         s.map("TButton",background=[("active","#dce2f5")])
         s.configure("Primary.TButton",background=ACCENT,foreground="white",font=(self.font,10,"bold"))
         s.map("Primary.TButton",background=[("active","#343798"),("disabled","#a1a5ba")])
+        for edge, side in (("Vertical","top"),("Horizontal","left")):
+            name=edge+".TScrollbar"
+            s.layout(name,[(edge+".Scrollbar.trough",{"sticky":"nswe","children":[
+                (edge+".Scrollbar.thumb",{"side":side,"expand":True,"sticky":"nswe"})]})])
+            s.configure(name,background="#a4b2cd",troughcolor="#f1f4f9",bordercolor="#f1f4f9",
+                        lightcolor="#a4b2cd",darkcolor="#a4b2cd",arrowsize=11,gripcount=0)
+            s.map(name,background=[("active","#7283a6")])
+        s.configure("TCombobox",padding=4,arrowsize=12,arrowcolor=ACCENT,bordercolor="#cbd3e5",
+                    lightcolor="white",darkcolor="white",fieldbackground="white")
+        s.configure("Step.TButton",padding=(4,2),width=2,background="#e9edf9",foreground=ACCENT)
         s.configure("TNotebook.Tab",padding=(16,7),background=PALE)
         s.map("TNotebook.Tab",background=[("selected",ACCENT)],foreground=[("selected","white")])
         s.layout("Mode.TRadiobutton",s.layout("TButton"))
@@ -318,7 +329,10 @@ class Viewer:
             if int(self.lo.get())>int(self.hi.get()):
                 (self.hi if var is self.lo else self.lo).set(var.get())
         except ValueError:return
-        self.compute()
+        if self.roles[1] is None:
+            self.compute()
+        else:
+            self.status.set("Time window edited. Press Apply to update the field.")
 
     def clear_cut_job(self):
         if self.cut_job is not None:
@@ -336,7 +350,8 @@ class Viewer:
         if not self.roles:return
         x,y,t=self.roles
         try:
-            s=Selection(x,y,t,int(self.lo.get()),int(self.hi.get()),tuple(self.fixed),int(self.stride.get()),member=self.member)
+            reversed_dims=tuple(d for d in (x,y) if not self.axes[d][1]) if y is not None and self.reverse_indices.get() else ()
+            s=Selection(x,y,t,int(self.lo.get()),int(self.hi.get()),tuple(self.fixed),int(self.stride.get()),member=self.member,reversed_dims=reversed_dims)
             n=self.ds.shape[t if t is not None else 0]
             if not 0<=s.start<=s.end<n:raise ValueError(f"Use 0 ≤ first ≤ last ≤ {n-1}.")
             if s.stride<1:raise ValueError("Spatial stride must be positive.")
@@ -464,11 +479,11 @@ class Viewer:
         except (ValueError,TypeError,IndexError) as exc:p.note(str(exc));self.status.set(str(exc))
 
     def orient_map(self,ax,coords,s):
-        # The first stored cell is the origin even on descending physical grids.
+        # Physical coordinates increase rightward and upward regardless of storage order.
         y,x=coords
         for values,set_limits in ((x,ax.set_xlim),(y,ax.set_ylim)):
             if len(values)==1:set_limits(values[0]-.5,values[0]+.5)
-            else:set_limits(values[0],values[-1])
+            else:set_limits(min(values[0],values[-1]),max(values[0],values[-1]))
         ax.set(xlabel=self.axis_label(s.x),ylabel=self.axis_label(s.y))
 
     def click_map(self,e):
@@ -506,8 +521,8 @@ class Viewer:
         if k=="Time trace":
             if self.trace_only():
                 return coords[0],a,math_label("t","index")
-            key=list(s.fixed);key[s.x]=self.z*s.stride
-            if s.y is not None:key[s.y]=self.r*s.stride
+            key=list(s.fixed);key[s.x]=s.file_index(s.x,self.z*s.stride,self.ds.shape[s.x])
+            if s.y is not None:key[s.y]=s.file_index(s.y,self.r*s.stride,self.ds.shape[s.y])
             cache=(tuple(key),s.t,s.member)
             if self.trace_cache is None or self.trace_cache[0]!=cache:
                 n=self.ds.shape[s.t];step=max(1,math.ceil(n/150000))
@@ -553,27 +568,23 @@ class Viewer:
                     if mean is not None and np.isfinite(mean) and (not self.line_log.get() or mean>0):
                         ax.hlines(mean,s.start-.25,s.end+.25,color="#008977",lw=2.5,label="Window mean")
                         ax.legend(loc="best",frameon=False)
-                location=""
-                if s.t is not None:
-                    location=f"z[{self.z*s.stride}]"
-                    if s.y is not None:location+=f", r[{self.r*s.stride}]"
-                    location+="   ·   "
-                window_mean=self.scalar_mean if self.trace_only() else (self.result[0][self.r,self.z] if self.result[0].ndim==2 else self.result[0][self.z])
-                units=string(self.ds.attrs.get("units",""))
-                mean_text=f"Time mean [{s.start}–{s.end}] = {window_mean:.7g} {units}    ·    "
-                message=mean_text+location+("Click the first time index, then the last to average." if self.pending is None else f"First time index {self.pending} selected. Click the last index.")
+                first,last=s.start,s.end
+                value=self.scalar_mean if self.trace_only() else (self.result[0][self.r,self.z] if s.y is not None else self.result[0][self.z])
             else:
-                message=(f"Time-averaged profile [{s.start}–{s.end}]    ·    " if s.t is not None else "")+"Click twice to measure a spatial index range. Use Time trace to pick the averaging window."
                 if self.spatial_range:
-                    first,last=self.spatial_range;ax.axvspan(x[first],x[last],color=ACCENT,alpha=.13)
+                    first,last=self.spatial_range
+                    ax.axvspan(x[first],x[last],color=ACCENT,alpha=.13)
                     ax.axvline(x[first],color=ACCENT,lw=1)
-                    message=f"Spatial indices {first*s.stride}–{last*s.stride}    ·    {x[first]:.6g} to {x[last]:.6g}"
                 first,last=self.spatial_range or (0,len(y)-1)
                 selected=y[first:last+1]
                 finite=selected[np.isfinite(selected)]
-                value=f"{finite.mean(dtype=float):.7g}" if finite.size else "undefined"
-                units=string(self.ds.attrs.get("units",""))
-                message=f"Profile mean [{first*s.stride}–{last*s.stride}] = {value} {units}    ·    "+message
+                value=finite.mean(dtype=float) if finite.size else np.nan
+                first,last=first*s.stride,last*s.stride
+            units=string(self.ds.attrs.get("units",""))
+            average=f"{value:.7g}" if np.isfinite(value) else "undefined"
+            message=f"Indices {first}–{last} · Average = {average} {units}".rstrip()
+            if trace and self.pending is not None:
+                message=f"First index {self.pending} · Click the last index"
             self.selection_text.set(message)
             self.status.set(self.summary())
             p.fit();p.canvas.draw_idle()
@@ -595,7 +606,11 @@ class Viewer:
         else:
             first,last=sorted((self.pending,i));self.pending=None
             if trace:
-                self.lo.set(str(first));self.hi.set(str(last));self.compute()
+                self.lo.set(str(first));self.hi.set(str(last))
+                if self.result[2].y is None:self.compute()
+                else:
+                    self.draw_line()
+                    self.status.set(f"Indices {first}–{last} selected. Press Apply to update the field.")
             else:self.spatial_range=(first,last);self.draw_line()
 
     def settings(self):
@@ -607,11 +622,13 @@ class Viewer:
         ttk.Combobox(p,textvariable=palette,values=PALETTES,state="readonly",width=18).grid(row=1,column=1,sticky="w")
         stride=tk.StringVar(value=self.stride.get())
         choices=[];roles=[];coords=[];fixed=[]
+        reverse=tk.BooleanVar(value=self.reverse_indices.get())
         row=2
         member=tk.StringVar(value=self.member)
         if self.roles:
             ttk.Label(p,text="Spatial stride").grid(row=row,column=0,sticky="w")
             ttk.Entry(p,textvariable=stride,width=10).grid(row=row,column=1,sticky="w");row+=1
+            ttk.Checkbutton(p,text="Reverse spatial indices on maps without coordinates",variable=reverse).grid(row=row,column=0,columnspan=3,sticky="w");row+=1
             choices=["None"]+[f"{i} · {a[0]}" for i,a in enumerate(self.axes)]
             for name,d in zip(("Horizontal axis","Vertical axis","Time axis"),self.roles):
                 var=tk.StringVar(value=choices[d+1] if d is not None else "None");roles.append(var)
@@ -647,8 +664,9 @@ class Viewer:
                                 raise ValueError(f"Dimension {i} requires a numeric coordinate vector of length {self.ds.shape[i]}.")
                             path=a.name;label=path.rsplit("/",1)[-1];unit=string(a.attrs.get("units",""))
                         axes.append((label,path,unit))
-                    recalc=(new!=self.roles or indices!=self.fixed or axes!=self.axes or stride.get()!=self.stride.get() or member.get()!=self.member)
+                    recalc=(reverse.get()!=self.reverse_indices.get() or new!=self.roles or indices!=self.fixed or axes!=self.axes or stride.get()!=self.stride.get() or member.get()!=self.member)
                     if recalc:
+                        self.reverse_indices.set(reverse.get())
                         if new[2]!=self.roles[2]:
                             last=self.ds.shape[new[2]]-1 if new[2] is not None else 0
                             self.lo.set(str(last if new[1] is not None else 0));self.hi.set(str(last))

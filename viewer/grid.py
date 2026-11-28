@@ -7,23 +7,48 @@ import numpy as np
 from fields import string
 
 
+class Stepper(ttk.Frame):
+    def configure(self, **options):
+        if "to" in options:
+            self.maximum=int(options.pop("to"))
+        if "state" in options:
+            state=options.pop("state")
+            for child in self.winfo_children():
+                child.configure(state=state)
+        return super().configure(**options)
+
+    def bind(self, sequence, callback):
+        return self.entry.bind(sequence, callback)
+
+
 def index_spinbox(parent, variable, on_step, width=6):
     """Use the same inclusive bounds for arrow buttons and both wheel protocols."""
-    box=ttk.Spinbox(parent,from_=0,to=0,wrap=True,textvariable=variable,width=width,command=on_step)
+    box=Stepper(parent)
+    box.maximum=0
+    def change(delta):
+        if box.entry.instate(["disabled"]):return "break"
+        try:value=int(variable.get())
+        except ValueError:value=0
+        variable.set(str((value+delta)%(box.maximum+1)))
+        on_step()
+        return "break"
+    minus=ttk.Button(box,text="−",style="Step.TButton",command=lambda:change(-1))
+    minus.pack(side="left",fill="y")
+    box.entry=ttk.Entry(box,textvariable=variable,width=width,justify="center")
+    box.entry.pack(side="left",ipady=2)
+    ttk.Button(box,text="+",style="Step.TButton",command=lambda:change(1)).pack(side="left",fill="y")
     def wheel(event):
         if box.instate(["disabled"]):return "break"
         number=getattr(event,"num",None)
         delta=getattr(event,"delta",0)
         direction=1 if number==4 or delta>0 else -1
         count=max(1,abs(int(delta))//120) if isinstance(delta,(int,float)) else 1
-        n=int(float(box.cget("to")))+1
-        try:value=int(variable.get())
-        except ValueError:value=0
-        variable.set(str((value+direction*count)%n))
-        on_step()
-        return "break"
+        return change(direction*count)
     for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
-        box.bind(sequence,wheel)
+        for widget in [box,*box.winfo_children()]:
+            tk.Misc.bind(widget,sequence,wheel)
+    box.entry.bind("<Up>",lambda event:change(1))
+    box.entry.bind("<Down>",lambda event:change(-1))
     return box
 
 
@@ -50,7 +75,7 @@ class ArrayGrid(ttk.Frame):
         fmt=ttk.Combobox(bar,textvariable=self.fmt,values=("General","Scientific","Fixed"),state="readonly",width=10)
         fmt.pack(side="left",padx=(12,3));fmt.bind("<<ComboboxSelected>>",lambda e:self.render())
         ttk.Label(bar,text="Digits").pack(side="left")
-        w=ttk.Spinbox(bar,from_=0,to=16,width=3,textvariable=self.digits,command=self.render)
+        w=index_spinbox(bar,self.digits,self.render,width=3);w.configure(to=16)
         w.pack(side="left",padx=3);w.bind("<Return>",lambda e:self.render())
         nav=ttk.Frame(self);nav.pack(fill="x",pady=(0,8))
         self.origin_label=ttk.Label(nav,text="Start indices")

@@ -41,7 +41,7 @@ class Interface(unittest.TestCase):
         self.root.update()
 
     def tearDown(self):
-        self.ui.close();self.tmp.cleanup()
+        self.root.update_idletasks();self.ui.close();self.tmp.cleanup()
 
     def click(self,x):
         self.ui.click_line(SimpleNamespace(inaxes=self.ui.line.ax,button=1,xdata=x))
@@ -50,7 +50,7 @@ class Interface(unittest.TestCase):
         u=self.ui;self.select("field")
         u.lo.set("2");u.hi.set("6");u.compute()
         self.wait(lambda:u.result[2].end==6)
-        expected=self.data[:,:,2:7].mean(-1).T
+        expected=self.data[:,:,2:7].mean(-1).T[::-1,::-1]
         np.testing.assert_allclose(u.result[0],expected)
         u.lines.set("4");u.log.set(True);u.draw_map();self.root.update()
         self.assertIsNotNone(u.map.ax)
@@ -58,7 +58,10 @@ class Interface(unittest.TestCase):
         u.tabs.select(u.line);self.root.update()
         np.testing.assert_allclose(u.line_data()[1],expected[0])
         u.kind.set("Time trace");u.change_kind()
+        np.testing.assert_array_equal(u.line_data()[1],self.data[-1,-1,:])
         self.click(8);self.click(3)
+        self.assertEqual(u.result[2].end,6)
+        u.time_controls[2].invoke()
         self.wait(lambda:u.result[2].end==8)
         self.assertEqual(u.result[2].start,3)
         u.tabs.select(u.grid);self.root.update()
@@ -70,6 +73,26 @@ class Interface(unittest.TestCase):
         grid.cvar.set(grid.labels[2]);grid.origin.set("1,0,0");grid.render()
         self.assertEqual(float(grid.data[2][4]),self.data[1,1,3])
         self.assertFalse(self.errors,self.errors)
+
+    def test_mask_upper_left_and_strided_trace(self):
+        u=self.ui
+        u.file.close();u.file=None
+        with h5py.File(self.path,"a") as f:
+            ds=f["field"]
+            ds[4:,:2,:]=0
+        u.open(self.path);self.root.update();self.select("field")
+        self.assertTrue((u.result[0][-2:,:3]==0).all())
+        self.assertGreater(u.result[0][0,-1],0)
+        u.map.canvas.draw()
+        pixels=np.asarray(u.map.canvas.buffer_rgba())
+        px,py=u.map.ax.transData.transform((1,3.6)).astype(int)
+        np.testing.assert_array_equal(pixels[-1-py,px,:3],[255,255,255])
+        self.assertEqual(u.map.ax.get_xlim(),(0,6))
+        self.assertEqual(u.map.ax.get_ylim(),(0,4))
+        u.stride.set("3");u.compute();self.wait(lambda:u.result[2].stride==3)
+        u.click_map(SimpleNamespace(inaxes=u.map.ax,button=1,xdata=3,ydata=3))
+        u.kind.set("Time trace");u.change_kind()
+        np.testing.assert_array_equal(u.line_data()[1],self.data[3,1,:])
 
     def test_profiles(self):
         u=self.ui;self.select("profile");u.lo.set("1");u.hi.set("5");u.compute()
@@ -96,7 +119,7 @@ class Interface(unittest.TestCase):
                 self.assertEqual(a[r,z],self.data[z,r,-1])
                 pos=u.map.ax.transData.transform((coords[1][z],coords[0][r]))
                 bounds=u.map.ax.bbox
-                np.testing.assert_allclose(pos,[bounds.x1 if z else bounds.x0,bounds.y1 if r else bounds.y0])
+                np.testing.assert_allclose(pos,[bounds.x0 if z else bounds.x1,bounds.y0 if r else bounds.y1])
         self.root.update();u.map.canvas.draw()
         pixels=np.asarray(u.map.canvas.buffer_rgba())
         px,py=u.map.ax.transData.transform((coords[1][3],coords[0][2])).astype(int)
@@ -113,10 +136,13 @@ class Interface(unittest.TestCase):
         self.assertEqual(u.grid.time.get(),"10")
         self.assertEqual(float(u.grid.data[2][3]),self.data[2,1,10])
         u.time_controls[1].event_generate("<MouseWheel>",delta=120)
+        self.root.update()
+        self.assertEqual(u.result[2].end,10)
+        u.time_controls[2].invoke()
         self.wait(lambda:u.result[2].end==0)
         self.assertEqual(u.lo.get(),"0")
         u.tabs.select(u.line);self.root.update()
         u.mode_buttons["Axial profile"].invoke()
         u.cut.set("3");self.wait(lambda:u.r==3)
-        np.testing.assert_allclose(u.line_data()[1],self.data[:,3,0])
-        self.select("signal");self.assertIn("Time mean [0–10] = 60",u.selection_text.get())
+        np.testing.assert_allclose(u.line_data()[1],self.data[::-1,1,0])
+        self.select("signal");self.assertEqual("Indices 0–10 · Average = 60",u.selection_text.get())
