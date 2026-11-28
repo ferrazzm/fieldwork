@@ -80,3 +80,43 @@ class Interface(unittest.TestCase):
         self.select("signal");self.click(2);self.click(7)
         self.wait(lambda:u.result[2].end==7)
         self.assertAlmostEqual(u.scalar_mean,self.data[1,0,2:8].mean())
+
+    def test_descending_grid_corner_registration(self):
+        u=self.ui;u.file.close();u.file=None
+        with h5py.File(self.path,"a") as f:
+            ds=f["field"]
+            for i,(name,v) in enumerate((("z",np.arange(7)[::-1]),("r",np.arange(5)[::-1]))):
+                coord=f.create_dataset(name,data=v);coord.make_scale(name);ds.dims[i].attach_scale(coord)
+            ds[2:5,1:4,-1]=0
+        u.open(self.path);self.root.update();self.select("field")
+        self.assertEqual((u.lo.get(),u.hi.get()),("10","10"))
+        a,coords,s=u.result
+        for z in (0,6):
+            for r in (0,4):
+                self.assertEqual(a[r,z],self.data[z,r,-1])
+                pos=u.map.ax.transData.transform((coords[1][z],coords[0][r]))
+                bounds=u.map.ax.bbox
+                np.testing.assert_allclose(pos,[bounds.x1 if z else bounds.x0,bounds.y1 if r else bounds.y0])
+        self.root.update();u.map.canvas.draw()
+        pixels=np.asarray(u.map.canvas.buffer_rgba())
+        px,py=u.map.ax.transData.transform((coords[1][3],coords[0][2])).astype(int)
+        np.testing.assert_array_equal(pixels[pixels.shape[0]-1-py,px,:3],[255,255,255])
+
+    def test_wheel_grid_time_and_live_cut(self):
+        u=self.ui;self.select("field")
+        self.assertEqual(u.grid.time.get(),"10")
+        u.tabs.select(u.grid);self.root.update()
+        u.grid.timebox.event_generate("<Button-4>");self.root.update()
+        self.assertEqual(u.grid.time.get(),"0")
+        self.assertEqual(float(u.grid.data[1][1]),self.data[0,0,0])
+        u.grid.transpose();u.grid.timebox.event_generate("<Button-5>");self.root.update()
+        self.assertEqual(u.grid.time.get(),"10")
+        self.assertEqual(float(u.grid.data[2][3]),self.data[2,1,10])
+        u.time_controls[1].event_generate("<MouseWheel>",delta=120)
+        self.wait(lambda:u.result[2].end==0)
+        self.assertEqual(u.lo.get(),"0")
+        u.tabs.select(u.line);self.root.update()
+        u.mode_buttons["Axial profile"].invoke()
+        u.cut.set("3");self.wait(lambda:u.r==3)
+        np.testing.assert_allclose(u.line_data()[1],self.data[:,3,0])
+        self.select("signal");self.assertIn("Time mean [0–10] = 60",u.selection_text.get())

@@ -7,6 +7,26 @@ import numpy as np
 from fields import string
 
 
+def index_spinbox(parent, variable, on_step, width=6):
+    """Use the same inclusive bounds for arrow buttons and both wheel protocols."""
+    box=ttk.Spinbox(parent,from_=0,to=0,wrap=True,textvariable=variable,width=width,command=on_step)
+    def wheel(event):
+        if box.instate(["disabled"]):return "break"
+        number=getattr(event,"num",None)
+        delta=getattr(event,"delta",0)
+        direction=1 if number==4 or delta>0 else -1
+        count=max(1,abs(int(delta))//120) if isinstance(delta,(int,float)) else 1
+        n=int(float(box.cget("to")))+1
+        try:value=int(variable.get())
+        except ValueError:value=0
+        variable.set(str((value+direction*count)%n))
+        on_step()
+        return "break"
+    for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
+        box.bind(sequence,wheel)
+    return box
+
+
 class ArrayGrid(ttk.Frame):
     rows, columns = 50, 16
 
@@ -40,7 +60,16 @@ class ArrayGrid(ttk.Frame):
         ttk.Button(nav,text="Go",command=self.render).pack(side="left",padx=(0,6))
         for label,axis,direction in (("↑ Rows",0,-1),("↓ Rows",0,1),("← Cols",1,-1),("→ Cols",1,1)):
             ttk.Button(nav,text=label,command=lambda a=axis,d=direction:self.page(a,d)).pack(side="left",padx=1)
-        box=ttk.Frame(self);box.pack(fill="both",expand=True)
+        self.time_dim=None
+        self.time=tk.StringVar(value="0")
+        self.timebar=ttk.Frame(self)
+        ttk.Label(self.timebar,text="Raw timestep").pack(side="left",padx=(0,5))
+        self.timebox=index_spinbox(self.timebar,self.time,self.set_time)
+        self.timebox.pack(side="left")
+        self.timebox.bind("<Return>",lambda e:self.set_time())
+        self.timebox.bind("<FocusOut>",lambda e:self.set_time())
+        self.tlimit=ttk.Label(self.timebar);self.tlimit.pack(side="left",padx=5)
+        box=self.body=ttk.Frame(self);box.pack(fill="both",expand=True)
         self.gridview=ttk.Treeview(box,show="tree headings",style="Data.Treeview",selectmode="extended")
         self.gridview.column("#0",width=74,stretch=False)
         for orient,side,fill,meth in (("vertical","right","y",self.gridview.yview),("horizontal","bottom","x",self.gridview.xview)):
@@ -51,7 +80,28 @@ class ArrayGrid(ttk.Frame):
         self.gridview.bind("<Control-c>",lambda e:self.copy())
         self.labels=[];self.data=[]
 
+    def configure_time(self,dim,initial):
+        self.time_dim=dim
+        self.timebar.pack_forget()
+        if dim is not None:
+            maximum=self.ds.shape[dim]-1
+            self.timebox.configure(to=maximum)
+            self.tlimit.configure(text=f"of {maximum}")
+            self.timebar.pack(before=self.body,fill="x",pady=(0,8))
+            self.time.set(str(initial))
+            self.set_time()
+
+    def set_time(self):
+        if self.time_dim is None:return
+        try:
+            idx=self.indices();value=int(self.time.get())
+            if not 0<=value<self.ds.shape[self.time_dim]:raise ValueError("Timestep outside the dataset.")
+            idx[self.time_dim]=value
+            self.origin.set(", ".join(map(str,idx)));self.render()
+        except ValueError as exc:self.report(str(exc))
+
     def reset(self,ds,axes):
+        self.time_dim=None;self.timebar.pack_forget()
         self.ds=ds
         self.labels=[f"{i} · {a[0]}" for i,a in enumerate(axes)]
         for w in self.axisboxes:w.configure(values=["—"]+self.labels)
@@ -92,6 +142,7 @@ class ArrayGrid(ttk.Frame):
             ds=self.ds
             if ds.shape is None or 0 in ds.shape:return
             idx=self.indices();r,c=self.axes()
+            if self.time_dim is not None:self.time.set(str(idx[self.time_dim]))
             if r is not None and r==c:raise ValueError("Choose two different dimensions or press Transpose.")
             key=list(idx)
             for d,size in ((r,self.rows),(c,self.columns)):

@@ -20,7 +20,7 @@ from matplotlib.figure import Figure
 from PIL import Image, ImageTk
 
 from fields import Selection, axis_info, field, string
-from grid import ArrayGrid
+from grid import ArrayGrid, index_spinbox
 
 ASSETS=Path(__file__).resolve().parent
 INK="#1c2442"
@@ -54,19 +54,6 @@ def math_label(name,unit=""):
             unit_tex+=literal(part) if i%3==0 else "^{"+part.translate(supers)+"}"
         body+=r"\;["+unit_tex+"]"
     return "$"+body+"$"
-
-
-def labeled_entry(parent,label,var,width=6):
-    ttk.Label(parent,text=label).pack(side="left",padx=(8,3))
-    entry=ttk.Entry(parent,textvariable=var,width=width)
-    entry.pack(side="left")
-    return entry
-
-
-def dropdown(parent,var,values,callback,width=13):
-    w=ttk.Combobox(parent,textvariable=var,values=values,width=width,state="readonly")
-    w.bind("<<ComboboxSelected>>",lambda e:callback())
-    return w
 
 
 class PlotPanel(ttk.Frame):
@@ -160,7 +147,9 @@ class Viewer:
         ttk.Label(timebar,text="Time average",style="Section.TLabel").pack(side="left",padx=(4,8))
         self.time_controls=[]
         for label,var in (("First index",self.lo),("Last index",self.hi)):
-            w=labeled_entry(timebar,label,var)
+            ttk.Label(timebar,text=label).pack(side="left",padx=(8,3))
+            w=index_spinbox(timebar,var,lambda v=var:self.step_window(v))
+            w.pack(side="left")
             w.bind("<Return>",lambda e:self.compute())
             self.time_controls.append(w)
         w=ttk.Button(timebar,text="Apply",style="Primary.TButton",command=self.compute)
@@ -180,10 +169,16 @@ class Viewer:
         w.bind("<Return>",lambda e:self.draw_map())
         ttk.Button(c,text="Export field…",command=self.export_field).pack(side="right")
         c=self.line.controls
-        self.kindbox=dropdown(c,self.kind,(),self.change_kind,14);self.kindbox.pack(side="left")
+        self.mode_buttons={}
+        for name,caption in (("Axial profile","Axial"),("Radial profile","Radial"),("Time trace","Time trace")):
+            button=ttk.Radiobutton(c,text=caption,value=name,variable=self.kind,command=self.change_kind,style="Mode.TRadiobutton")
+            button.pack(side="left",padx=1)
+            self.mode_buttons[name]=button
         self.cut_label=ttk.Label(c,text="Cut index");self.cut_label.pack(side="left",padx=(10,3))
-        self.cut_entry=w=ttk.Entry(c,textvariable=self.cut,width=6);w.pack(side="left");w.bind("<Return>",lambda e:self.change_cut())
-        self.cut_button=ttk.Button(c,text="Set",command=self.change_cut);self.cut_button.pack(side="left",padx=3)
+        self.cut_entry=ttk.Entry(c,textvariable=self.cut,width=6)
+        self.cut_entry.pack(side="left")
+        self.cut_job=None
+        self.cut.trace_add("write",self.queue_cut)
         ttk.Checkbutton(c,text="Log X",variable=self.x_log,command=self.draw_line).pack(side="left",padx=(8,0))
         ttk.Checkbutton(c,text="Log Y",variable=self.line_log,command=self.draw_line).pack(side="left",padx=8)
         ttk.Button(c,text="Export CSV…",command=self.export_line).pack(side="right")
@@ -206,6 +201,9 @@ class Viewer:
         s.map("Primary.TButton",background=[("active","#343798"),("disabled","#a1a5ba")])
         s.configure("TNotebook.Tab",padding=(16,7),background=PALE)
         s.map("TNotebook.Tab",background=[("selected",ACCENT)],foreground=[("selected","white")])
+        s.layout("Mode.TRadiobutton",s.layout("TButton"))
+        s.configure("Mode.TRadiobutton",padding=(8,5),background=PALE)
+        s.map("Mode.TRadiobutton",background=[("selected",ACCENT)],foreground=[("selected","white"),("disabled",MUTED)])
         s.configure("Title.TLabel",font=(self.font,18,"bold"));s.configure("Section.TLabel",font=(self.font,11,"bold"))
         s.configure("Muted.TLabel",foreground=MUTED);s.configure("Status.TLabel",background=PALE,foreground=INK)
         h=int(self.root.winfo_fpixels("1i")*.29)
@@ -259,6 +257,7 @@ class Viewer:
     def invalidate(self):
         self.stop();self.serial+=1;self.result=None;self.pending=None
         self.spatial_range=None;self.trace_cache=None
+        self.clear_cut_job()
         self.z=self.r=0
 
     def select(self,event=None):
@@ -291,7 +290,9 @@ class Viewer:
                 name=label if obj.ndim>1 else "index"
                 self.axes[d]=(name,*self.axes[d][1:])
         self.grid.reset(obj,self.axes)
-        self.lo.set("0");self.hi.set("0");self.cut.set("0")
+        last=obj.shape[t]-1 if t is not None else 0
+        self.lo.set(str(last) if y is not None else "0")
+        self.hi.set(str(last if obj.ndim>1 else obj.shape[0]-1));self.cut.set("0")
         self.stride.set(str(max(1,math.ceil((math.prod(obj.shape[d] for d in (x,y) if d is not None)/240000)**(1/(2 if y is not None else 1))))))
         self.prepare_roles()
         self.tabs.select(self.map if y is not None else self.line)
@@ -303,10 +304,30 @@ class Viewer:
         for w in self.time_controls:w.configure(state="normal" if time else "disabled")
         n=self.ds.shape[t if t is not None else 0]
         self.time_info.set(f"0–{n-1} inclusive" if time else "Static field")
-        kinds=(["Axial profile","Radial profile"] if y is not None else ["Spatial profile"])+(["Time trace"] if t is not None else [])
+        kinds=(["Axial profile","Radial profile"] if y is not None else ["Axial profile"])+(["Time trace"] if t is not None else [])
         if time and self.ds.ndim==1:kinds=["Time trace"]
-        self.kindbox.configure(values=kinds);self.kind.set(kinds[0])
+        for name,button in self.mode_buttons.items():
+            button.configure(state="normal" if name in kinds else "disabled")
+        self.kind.set(kinds[0])
+        for w in self.time_controls[:2]:w.configure(to=n-1)
+        self.grid.configure_time(t,int(self.hi.get()) if t is not None else 0)
         self.tabs.tab(self.map,state="normal" if y is not None else "disabled")
+
+    def step_window(self,var):
+        try:
+            if int(self.lo.get())>int(self.hi.get()):
+                (self.hi if var is self.lo else self.lo).set(var.get())
+        except ValueError:return
+        self.compute()
+
+    def clear_cut_job(self):
+        if self.cut_job is not None:
+            self.root.after_cancel(self.cut_job);self.cut_job=None
+
+    def queue_cut(self,*args):
+        self.clear_cut_job()
+        if self.result and self.cut.get().strip():
+            self.cut_job=self.root.after(200,self.change_cut)
 
     def stop(self):
         if self.cancel:self.cancel.set()
@@ -404,8 +425,14 @@ class Viewer:
         try:
             count=int(self.lines.get())
             if not 0<=count<=100:raise ValueError("Choose 0–100 contour lines.")
-            ok=np.isfinite(a)
+            ok=np.isfinite(a) & (a!=0)
             if self.log.get():ok &= a>0
+            if not ok.any() and np.all(a==0):
+                p.reset();ax=p.ax=p.fig.add_subplot()
+                ax.set_facecolor("white")
+                self.orient_map(ax,coords,s)
+                p.fit();p.canvas.draw_idle();self.status.set(self.summary()+"    ·    All values are zero (masked white).")
+                return
             if not ok.any():raise ValueError("No positive finite values for a log contour." if self.log.get() else "No finite values in this selection.")
             low,high=float(a[ok].min()),float(a[ok].max())
             if low==high:
@@ -413,11 +440,12 @@ class Viewer:
             norm=LogNorm(low,high) if self.log.get() else Normalize(low,high)
             levels=norm.inverse(np.linspace(0,1,81));z,r=coords[1],coords[0]
             arr=np.ma.array(a,mask=~ok)
+            cmap=mpl.colormaps[self.palette.get()].with_extremes(bad="white")
             p.reset();ax=p.ax=p.fig.add_subplot()
             if min(a.shape)>1:
-                artist=ax.contourf(z,r,arr,levels=levels,cmap=self.palette.get(),norm=norm)
+                artist=ax.contourf(z,r,arr,levels=levels,cmap=cmap,norm=norm)
                 if count and np.ptp(a[ok])>0:ax.contour(z,r,arr,levels=norm.inverse(np.linspace(0,1,count+2)[1:-1]),colors=INK,linewidths=.55,alpha=.75)
-            else:artist=ax.pcolormesh(z,r,arr,cmap=self.palette.get(),norm=norm,shading="nearest")
+            else:artist=ax.pcolormesh(z,r,arr,cmap=cmap,norm=norm,shading="nearest")
             ticks=norm.inverse(np.linspace(0,1,6))
             bar=p.fig.colorbar(artist,ax=ax,pad=.025,ticks=ticks)
             def tick_label(v):
@@ -428,12 +456,20 @@ class Viewer:
                 return "$"+number+"$"
             bar.ax.set_yticklabels([tick_label(v) for v in ticks])
             bar.set_label(self.value_label())
-            ax.set(xlabel=self.axis_label(s.x),ylabel=self.axis_label(s.y))
+            self.orient_map(ax,coords,s)
             ax.plot(z[min(self.z,len(z)-1)],r[min(self.r,len(r)-1)],marker="+",ms=10,mew=1.5,color="white",clip_on=False)
             p.fit();p.canvas.draw_idle()
             extra=f"    ·    {np.sum(np.isfinite(a)&(a<=0))} nonpositive values masked" if self.log.get() else ""
             self.status.set(self.summary()+extra)
         except (ValueError,TypeError,IndexError) as exc:p.note(str(exc));self.status.set(str(exc))
+
+    def orient_map(self,ax,coords,s):
+        # The first stored cell is the origin even on descending physical grids.
+        y,x=coords
+        for values,set_limits in ((x,ax.set_xlim),(y,ax.set_ylim)):
+            if len(values)==1:set_limits(values[0]-.5,values[0]+.5)
+            else:set_limits(values[0],values[-1])
+        ax.set(xlabel=self.axis_label(s.x),ylabel=self.axis_label(s.y))
 
     def click_map(self,e):
         if not self.result or self.map.toolbar.mode or e.inaxes is None or e.inaxes!=self.map.ax or e.button!=1:return
@@ -450,6 +486,7 @@ class Viewer:
         self.draw_line()
 
     def change_cut(self):
+        self.cut_job=None
         if not self.result:return
         try:
             s=self.result[2]
@@ -503,8 +540,7 @@ class Viewer:
             ax.set(xlabel=label,ylabel=self.value_label())
             ax.grid(color="#dfe5ef",lw=.65);ax.set_axisbelow(True)
             has_cut=s.y is not None or trace and s.t is not None
-            for control in (self.cut_entry,self.cut_button):
-                control.configure(state="normal" if has_cut else "disabled")
+            self.cut_entry.configure(state="normal" if has_cut else "disabled")
             self.cut_label.configure(text="z index" if self.kind.get()=="Radial profile" or (trace and s.y is None) else "r index")
             if trace:
                 left,right=s.start,s.end
@@ -522,13 +558,22 @@ class Viewer:
                     location=f"z[{self.z*s.stride}]"
                     if s.y is not None:location+=f", r[{self.r*s.stride}]"
                     location+="   ·   "
-                message=location+("Click the first time index, then the last to average." if self.pending is None else f"First time index {self.pending} selected. Click the last index.")
+                window_mean=self.scalar_mean if self.trace_only() else (self.result[0][self.r,self.z] if self.result[0].ndim==2 else self.result[0][self.z])
+                units=string(self.ds.attrs.get("units",""))
+                mean_text=f"Time mean [{s.start}–{s.end}] = {window_mean:.7g} {units}    ·    "
+                message=mean_text+location+("Click the first time index, then the last to average." if self.pending is None else f"First time index {self.pending} selected. Click the last index.")
             else:
-                message="Click twice to measure a spatial index range. Use Time trace to pick the averaging window."
+                message=(f"Time-averaged profile [{s.start}–{s.end}]    ·    " if s.t is not None else "")+"Click twice to measure a spatial index range. Use Time trace to pick the averaging window."
                 if self.spatial_range:
                     first,last=self.spatial_range;ax.axvspan(x[first],x[last],color=ACCENT,alpha=.13)
                     ax.axvline(x[first],color=ACCENT,lw=1)
                     message=f"Spatial indices {first*s.stride}–{last*s.stride}    ·    {x[first]:.6g} to {x[last]:.6g}"
+                first,last=self.spatial_range or (0,len(y)-1)
+                selected=y[first:last+1]
+                finite=selected[np.isfinite(selected)]
+                value=f"{finite.mean(dtype=float):.7g}" if finite.size else "undefined"
+                units=string(self.ds.attrs.get("units",""))
+                message=f"Profile mean [{first*s.stride}–{last*s.stride}] = {value} {units}    ·    "+message
             self.selection_text.set(message)
             self.status.set(self.summary())
             p.fit();p.canvas.draw_idle()
@@ -604,7 +649,9 @@ class Viewer:
                         axes.append((label,path,unit))
                     recalc=(new!=self.roles or indices!=self.fixed or axes!=self.axes or stride.get()!=self.stride.get() or member.get()!=self.member)
                     if recalc:
-                        if new[2]!=self.roles[2]:self.lo.set("0");self.hi.set("0")
+                        if new[2]!=self.roles[2]:
+                            last=self.ds.shape[new[2]]-1 if new[2] is not None else 0
+                            self.lo.set(str(last if new[1] is not None else 0));self.hi.set(str(last))
                         self.roles=new;self.axes=axes;self.fixed=indices;self.stride.set(stride.get());self.member=member.get()
                         self.invalidate();self.cut.set("0");self.prepare_roles()
                         if new[1] is None:self.tabs.select(self.line)
@@ -647,7 +694,7 @@ class Viewer:
             except (OSError,ValueError) as exc:self.status.set(str(exc))
 
     def close(self):
-        self.stop()
+        self.stop();self.clear_cut_job()
         if self.file:self.file.close()
         self.root.after_cancel(self.timer)
         self.root.destroy()
