@@ -6,7 +6,7 @@ Use Python 3.12 with Tk available. In a virtual environment run `python -m pip i
 
 ## Portable release
 
-Extract the entire ZIP. On 64-bit Intel or AMD Windows 10/11, open **fieldwork.exe**. On 64-bit Intel or AMD Ubuntu Desktop 22.04 or newer, open **fieldwork-Linux**, or run **bash fieldwork.sh**. The optional `python fieldwork.py` command starts the same portable application. Both builds include the Python runtime, HDF5 reader, plotting engine and math fonts. The application starts with an empty file browser and works offline.
+Extract the entire ZIP. On 64-bit Intel or AMD Windows 10/11, open **fieldwork.exe**. On 64-bit Intel or AMD Ubuntu Desktop 22.04 or newer, open **fieldwork**, or run **bash fieldwork.sh**. After the first Ubuntu launch, fieldwork appears in the application menu with its icon. File managers supporting GIO custom icons can also show the logo on the extracted launcher. The optional `python fieldwork.py` command starts the same portable application. Both builds include the Python runtime, HDF5 reader, plotting engine and math fonts. The application starts with an empty file browser and works offline.
 
 ## Read a field
 

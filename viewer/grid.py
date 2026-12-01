@@ -9,6 +9,8 @@ from fields import string
 
 class Stepper(ttk.Frame):
     def configure(self, **options):
+        if "increment" in options:
+            self.increment=int(options.pop("increment"))
         if "to" in options:
             self.maximum=int(options.pop("to"))
         if "state" in options:
@@ -25,11 +27,13 @@ def index_spinbox(parent, variable, on_step, width=6):
     """Use the same inclusive bounds for arrow buttons and both wheel protocols."""
     box=Stepper(parent)
     box.maximum=0
+    box.increment=1
     def change(delta):
         if box.entry.instate(["disabled"]):return "break"
         try:value=int(variable.get())
         except ValueError:value=0
-        variable.set(str((value+delta)%(box.maximum+1)))
+        steps=box.maximum//box.increment+1
+        variable.set(str(((value//box.increment+delta)%steps)*box.increment))
         on_step()
         return "break"
     def step_button(text,delta):

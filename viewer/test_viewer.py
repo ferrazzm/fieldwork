@@ -142,6 +142,24 @@ class Interface(unittest.TestCase):
         self.assertEqual(value,u.lo.get())
         self.assertEqual(u.result[2].start,10)
 
+    def test_prefix_search_readout_and_profile_steps(self):
+        u=self.ui;self.select("field")
+        previous=u.result
+        u.query.set("PRO");self.wait(lambda:bool(u.search_matches))
+        self.assertEqual(u.search_matches,["/profile"])
+        self.assertIs(u.result,previous)
+        u.query.set("")
+        expected=self.data[4,2,-1]
+        self.assertIn(f"field = {expected:.7g}",u.map.ax.format_coord(2,4))
+        u.click_map(SimpleNamespace(inaxes=u.map.ax,button=1,xdata=2,ydata=4))
+        self.assertIn(f"field = {expected:.7g}",u.status.get())
+        u.tabs.select(u.line);self.root.update();u.mode_buttons["Time trace"].invoke()
+        for widget in (u.z_step,u.cut_entry):
+            next(c for c in widget.winfo_children() if isinstance(c,tk.Button) and c.cget("text")=="+").invoke()
+        np.testing.assert_array_equal(u.line_data()[1],self.data[5,3,:])
+        u.query.set("pro");u.open_match();self.root.update()
+        self.wait(lambda:u.ds.name=="/profile" and u.result is not None)
+
     def test_profiles(self):
         u=self.ui;self.select("profile");u.lo.set("1");u.hi.set("5");u.compute()
         self.wait(lambda:u.result[2].end==5)

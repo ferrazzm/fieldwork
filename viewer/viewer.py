@@ -115,21 +115,42 @@ class Viewer:
         self.icon=ImageTk.PhotoImage(mark.resize((int(38*dpi),int(38*dpi)),Image.Resampling.LANCZOS))
         root.iconphoto(True,tk.PhotoImage(master=root,file=str(ASSETS/"mark128.png")))
         top=tk.Frame(root,bg="#14182f");top.pack(fill="x")
-        tk.Label(top,image=self.icon,bg="#14182f").pack(side="left",padx=(18,10),pady=10)
-        tk.Label(top,text="fieldwork",fg="white",bg="#14182f",font=(self.font,19,"bold")).pack(side="left")
-        ttk.Button(top,text="Open file…",command=self.open_dialog,style="Primary.TButton").pack(side="right",padx=18,pady=9)
+        top.columnconfigure((0,2),weight=1,uniform="header")
+        brand=tk.Frame(top,bg="#14182f");brand.grid(row=0,column=1,pady=8)
+        tk.Label(brand,image=self.icon,bg="#14182f").pack(side="left",padx=(0,8))
+        tk.Label(brand,text="fieldwork",fg="white",bg="#14182f",font=(self.font,19,"bold")).pack(side="left")
+        ttk.Button(top,text="Open file…",command=self.open_dialog,style="Primary.TButton").grid(row=0,column=2,sticky="e",padx=18,pady=9)
         ttk.Label(root,textvariable=self.status,style="Status.TLabel",padding=(16,5)).pack(side="bottom",fill="x")
         body=ttk.Panedwindow(root,orient="horizontal");body.pack(fill="both",expand=True)
         side=ttk.Frame(body,padding=(12,17));body.add(side,weight=0)
         ttk.Label(side,text="File browser",style="Section.TLabel").pack(anchor="w")
         ttk.Label(side,textvariable=self.filename,style="Muted.TLabel",wraplength=200).pack(anchor="w",pady=(2,10))
-        box=ttk.Frame(side);box.pack(fill="both",expand=True)
+        self.query=tk.StringVar()
+        self.search_index=None;self.search_cancel=None;self.search_matches=[]
+        ttk.Label(side,text="Search fields").pack(anchor="w")
+        self.search_entry=ttk.Entry(side,textvariable=self.query)
+        self.search_entry.pack(fill="x",pady=(2,6))
+        self.search_box=ttk.Frame(side)
+        self.matches=tk.Listbox(self.search_box,exportselection=False,borderwidth=0,
+                                highlightthickness=0,activestyle="dotbox")
+        scroll=ttk.Scrollbar(self.search_box,orient="vertical",command=self.matches.yview)
+        scroll.pack(side="right",fill="y");self.matches.configure(yscrollcommand=scroll.set)
+        self.matches.pack(fill="both",expand=True)
+        self.search_entry.bind("<Return>",self.open_match)
+        self.matches.bind("<ButtonRelease-1>",self.open_match)
+        self.matches.bind("<Return>",self.open_match)
+        self.search_entry.bind("<Down>",self.focus_matches)
+        self.search_entry.bind("<Escape>",lambda e:self.query.set(""))
+        self.matches.bind("<Escape>",lambda e:self.query.set(""))
+        self.query.trace_add("write",self.filter_fields)
+        box=self.browser_box=ttk.Frame(side);box.pack(fill="both",expand=True)
         self.tree=ttk.Treeview(box,show="tree",selectmode="browse",style="File.Treeview")
         self.tree.column("#0",width=int(190*dpi),minwidth=int(115*dpi))
         for orient,side_,dim,method in (("vertical","right","y",self.tree.yview),("horizontal","bottom","x",self.tree.xview)):
             s=ttk.Scrollbar(box,orient=orient,command=method);s.pack(side=side_,fill=dim)
             self.tree.configure(**{dim+"scrollcommand":s.set})
         self.tree.pack(fill="both",expand=True)
+        self.tree.bind("<KeyPress>",self.type_prefix)
         self.tree.bind("<<TreeviewOpen>>",self.expand);self.tree.bind("<<TreeviewSelect>>",self.select)
         main=ttk.Frame(body,padding=(16,15));body.add(main,weight=1)
         hdr=ttk.Frame(main);hdr.pack(fill="x")
@@ -176,12 +197,13 @@ class Viewer:
             button.pack(side="left",padx=1)
             self.mode_buttons[name]=button
         self.cut_label=ttk.Label(c,text="Cut index");self.cut_label.pack(side="left",padx=(10,3))
-        self.cut_entry=ttk.Entry(c,textvariable=self.cut,width=6)
+        self.cut_entry=index_spinbox(c,self.cut,self.apply_cut,width=4)
         self.cut_entry.pack(side="left")
         self.trace_z=tk.StringVar(value="0")
         self.z_controls=ttk.Frame(c)
         ttk.Label(self.z_controls,text="z index").pack(side="left",padx=(8,3))
-        ttk.Entry(self.z_controls,textvariable=self.trace_z,width=6).pack(side="left")
+        self.z_step=index_spinbox(self.z_controls,self.trace_z,self.apply_cut,width=4)
+        self.z_step.pack(side="left")
         self.trace_z.trace_add("write",self.queue_cut)
         self.cut_job=None
         self.cut.trace_add("write",self.queue_cut)
@@ -248,12 +270,68 @@ class Viewer:
         try:f=h5py.File(path,"r")
         except (OSError,ValueError) as exc:return messagebox.showerror("Open file",str(exc))
         self.invalidate()
+        if self.search_cancel:self.search_cancel.set()
         if self.file:self.file.close()
+        self.search_index=self.search_cancel=None;self.query.set("")
         self.file=f;self.ds=None;self.filename.set(Path(path).name)
         self.tree.delete(*self.tree.get_children());self.items.clear()
         self.add_children("",f,"/")
         self.empty.pack_forget();self.workspace.pack(fill="both",expand=True)
         self.select(overview=True)
+    def type_prefix(self,event):
+        if event.char and event.char.isprintable() and not event.state & 0x0c:
+            self.search_entry.focus_set()
+            self.query.set(event.char);self.search_entry.icursor("end")
+            return "break"
+
+    def focus_matches(self,event):
+        if self.search_matches:self.matches.focus_set()
+        return "break"
+
+    def filter_fields(self,*args):
+        prefix=self.query.get().strip().casefold()
+        self.search_matches=[]
+        if not prefix or self.file is None:
+            self.search_box.pack_forget();self.browser_box.pack(fill="both",expand=True)
+            return
+        self.browser_box.pack_forget();self.search_box.pack(fill="both",expand=True)
+        self.matches.delete(0,"end")
+        if self.search_index is None:
+            self.matches.insert("end","Searching…")
+            if self.search_cancel is not None:return
+            stop=self.search_cancel=threading.Event()
+            filename=self.file.filename
+            def scan():
+                paths=[]
+                def visit(path,obj):
+                    if stop.is_set():return True
+                    if isinstance(obj,h5py.Dataset):paths.append("/"+path)
+                try:
+                    with h5py.File(filename,"r") as f:f.visititems(visit)
+                    self.queue.put((stop,"search",paths))
+                except (OSError,RuntimeError) as exc:self.queue.put((stop,"search_error",str(exc)))
+            threading.Thread(target=scan,daemon=True).start()
+            return
+        self.search_matches=[p for p in self.search_index if p.rsplit("/",1)[-1].casefold().startswith(prefix)]
+        if self.search_matches:
+            self.matches.insert("end",*(p.rsplit("/",1)[-1]+"   "+p.rsplit("/",1)[0] for p in self.search_matches))
+            self.matches.selection_set(0);self.matches.activate(0)
+        else:self.matches.insert("end","No matching fields")
+
+    def open_match(self,event=None):
+        selection=self.matches.curselection()
+        if not selection or not self.search_matches:return "break"
+        path=self.search_matches[selection[0]]
+        self.query.set("")
+        parent=""
+        for name in path.strip("/").split("/"):
+            if parent:self.populate(parent)
+            node=next((n for n in self.tree.get_children(parent) if self.tree.item(n,"text")==name),None)
+            if node is None:return "break"
+            parent=node
+        self.tree.see(node);self.tree.focus(node);self.tree.selection_set(node);self.tree.focus_set()
+        return "break"
+
     def add(self,parent,name,obj):
         node = self.tree.insert(parent,"end",text=name)
         self.items[node] = obj.name
@@ -421,6 +499,14 @@ class Viewer:
         try:
             while True:
                 serial,kind,value=self.queue.get_nowait()
+                if kind in ("search","search_error"):
+                    if serial is self.search_cancel:
+                        self.search_cancel=None
+                        if kind=="search":
+                            self.search_index=value;self.filter_fields()
+                        else:
+                            self.matches.delete(0,"end");self.matches.insert("end","Search failed: "+value)
+                    continue
                 if serial!=self.serial:continue
                 if kind=="progress":self.status.set(f"Reading field   {value}%")
                 elif kind=="error":self.status.set(value)
@@ -469,6 +555,7 @@ class Viewer:
             if not ok.any() and np.all(a==0):
                 p.reset();ax=p.ax=p.fig.add_subplot()
                 ax.set_facecolor("white")
+                ax.plot(r[self.r],z[self.z],marker="+",color=ACCENT,clip_on=False)
                 self.orient_map(ax,coords,s)
                 p.fit();p.canvas.draw_idle();self.status.set(self.summary()+"    ·    All values are zero (masked white).")
                 return
@@ -510,7 +597,15 @@ class Viewer:
             else:set_limits(min(values[0],values[-1]),max(values[0],values[-1]))
         if not self.axes[s.x][1] and not self.axes[s.y][1]:
             ax.set_aspect("equal",adjustable="box")
+        ax.format_coord=self.field_readout
         ax.set(xlabel=self.axis_label(s.y),ylabel=self.axis_label(s.x))
+
+    def field_readout(self,x,y):
+        a,(r,z),selection=self.result
+        ri=int(np.argmin(abs(r-x)));zi=int(np.argmin(abs(z-y)))
+        name=self.member or self.ds.name.rsplit("/",1)[-1]
+        units=string(self.ds.attrs.get("units",""))
+        return f"z = {z[zi]:.7g}   r = {r[ri]:.7g}   {name} = {a[ri,zi]:.7g} {units}".rstrip()
 
     def click_map(self,e):
         if not self.result or self.map.toolbar.mode or e.inaxes is None or e.inaxes!=self.map.ax or e.button!=1:return
@@ -519,7 +614,7 @@ class Viewer:
         self.pending=None;self.spatial_range=None;self.trace_cache=None
         self.sync_cuts()
         self.draw_map()
-        self.status.set(self.summary()+f"    ·    Profile point z[{self.z*self.result[2].stride}], r[{self.r*self.result[2].stride}]")
+        self.status.set(self.summary()+"    ·    "+self.field_readout(e.xdata,e.ydata))
 
     def change_kind(self):
         self.pending=None;self.spatial_range=None
@@ -533,6 +628,9 @@ class Viewer:
         self.cut.set(str((self.z if axial_index else self.r)*s.stride))
         self.trace_z.set(str(self.z*s.stride))
         self.clear_cut_job()
+
+    def apply_cut(self):
+        self.clear_cut_job();self.change_cut()
 
     def change_cut(self):
         self.cut_job=None
@@ -594,7 +692,10 @@ class Viewer:
             ax.set(xlabel=label,ylabel=self.value_label())
             ax.grid(color="#dfe5ef",lw=.65);ax.set_axisbelow(True)
             has_cut=s.y is not None or trace and s.t is not None
-            self.cut_entry.configure(state="normal" if has_cut else "disabled")
+            dim=s.x if self.kind.get()=="Radial profile" or (trace and s.y is None) else s.y
+            self.cut_entry.configure(state="normal" if has_cut else "disabled",
+                                     to=self.ds.shape[dim]-1 if dim is not None else 0,increment=s.stride)
+            self.z_step.configure(to=self.ds.shape[s.x]-1,increment=s.stride)
             if trace and s.y is not None:
                 self.z_controls.pack(side="left",before=self.cut_label)
             else:self.z_controls.pack_forget()
@@ -755,12 +856,13 @@ class Viewer:
 
     def close(self):
         self.stop();self.clear_cut_job()
+        if self.search_cancel:self.search_cancel.set()
         if self.file:self.file.close()
         self.root.after_cancel(self.timer)
         self.root.destroy()
 
 
 if __name__=="__main__":
-    root=tk.Tk();viewer=Viewer(root)
+    root=tk.Tk(className="fieldwork");viewer=Viewer(root)
     if len(sys.argv)>1:viewer.open(sys.argv[1])
     root.mainloop()

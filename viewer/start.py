@@ -39,6 +39,9 @@ if sys.argv[1:] == ["--self-test"]:
     raise SystemExit(0 if result.wasSuccessful() else 1)
 else:
     try:
+        if sys.platform.startswith("linux"):
+            from linux_desktop import register
+            register(source.parent)
         runpy.run_path(str(source / "viewer.py"), run_name="__main__")
     except Exception as error:
         if win:
