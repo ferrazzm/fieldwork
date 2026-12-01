@@ -60,6 +60,7 @@ class Interface(unittest.TestCase):
         u.kind.set("Time trace");u.change_kind()
         np.testing.assert_array_equal(u.line_data()[1],self.data[0,0,:])
         self.click(8);self.click(3)
+        self.assertEqual(u.selection_text.get(),"Indices 3–8 · Average = 5.5")
         self.assertEqual(u.result[2].end,6)
         u.time_controls[2].invoke()
         self.wait(lambda:u.result[2].end==8)
@@ -159,6 +160,34 @@ class Interface(unittest.TestCase):
         np.testing.assert_array_equal(u.line_data()[1],self.data[5,3,:])
         u.query.set("pro");u.open_match();self.root.update()
         self.wait(lambda:u.ds.name=="/profile" and u.result is not None)
+
+    def test_decimated_trace_means_include_hidden_samples(self):
+        u=self.ui;u.file.close();u.file=None
+        with h5py.File(self.path,"a") as f:
+            d=f.create_dataset("long",shape=(2,2,150001),chunks=(1,1,128),dtype="f8")
+            d[0,0,1:4]=[4,np.nan,8]
+        u.open(self.path);self.root.update();self.select("long")
+        u.tabs.select(u.line);self.root.update();u.mode_buttons["Time trace"].invoke()
+        self.click(3);self.click(1)
+        self.wait(lambda:u.selection_text.get()=="Indices 1–3 · Average = 6")
+        self.assertEqual(u.result[2].start,150000)
+        self.click(0);self.click(1)
+        self.wait(lambda:u.selection_text.get()=="Indices 0–1 · Average = 2")
+
+    def test_movie_frames_and_restore(self):
+        u=self.ui;self.select("field")
+        original=u.result
+        u.lo.set("2");u.hi.set("4");u.play_button.invoke()
+        self.wait(lambda:u.frame_label.get()=="t = 2")
+        np.testing.assert_array_equal(u.result[0],self.data[:,:,2].T)
+        self.wait(lambda:u.frame_label.get()=="t = 3")
+        u.play_button.invoke()
+        self.assertIs(u.result,original)
+        self.assertEqual((u.lo.get(),u.hi.get()),("2","4"))
+        self.assertFalse(u.frame_label.get())
+        u.play_button.invoke();u.tabs.select(u.line);self.root.update()
+        self.assertIsNone(u.movie_saved)
+        self.assertIs(u.result,original)
 
     def test_profiles(self):
         u=self.ui;self.select("profile");u.lo.set("1");u.hi.set("5");u.compute()

@@ -7,7 +7,7 @@ import queue
 import re
 import sys
 import threading
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -97,6 +97,8 @@ class Viewer:
         self.items={};self.serial=0;self.queue=queue.Queue()
         self.axes=[];self.roles=[];self.fixed=[];self.member="";self.scalar_mean=None
         self.pending=None;self.spatial_range=None;self.trace_cache=None
+        self.trace_window=None;self.mean_key=None;self.mean_cancel=None;self.mean_value=None
+        self.movie_saved=None;self.movie_job=None;self.movie_bounds=None
         self.config_file=Path(os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME") or (Path.home()/".config"))/"Fieldwork"/"display.json"
         try:palette=json.loads(self.config_file.read_text()).get("palette","jet")
         except (OSError,ValueError,AttributeError):palette="jet"
@@ -190,6 +192,10 @@ class Viewer:
         w=index_spinbox(c,self.lines,self.draw_map,width=4);w.configure(to=100);w.pack(side="left")
         w.bind("<Return>",lambda e:self.draw_map())
         ttk.Button(c,text="Export field…",command=self.export_field).pack(side="right")
+        self.play_button=ttk.Button(c,text="Play movie",command=self.toggle_movie,state="disabled")
+        self.play_button.pack(side="left",padx=10)
+        self.frame_label=tk.StringVar()
+        ttk.Label(c,textvariable=self.frame_label,style="Muted.TLabel").pack(side="left")
         c=self.line.controls
         self.mode_buttons={}
         for name,caption in (("Axial profile","Axial"),("Radial profile","Radial"),("Time trace","Time trace")):
@@ -364,6 +370,7 @@ class Viewer:
 
 
     def invalidate(self):
+        self.reset_trace_window();self.play_button.configure(state="disabled")
         self.stop();self.serial+=1;self.result=None;self.pending=None
         self.spatial_range=None;self.trace_cache=None
         self.clear_cut_job()
@@ -443,8 +450,41 @@ class Viewer:
         if self.result and self.cut.get().strip():
             self.cut_job=self.root.after(200,self.change_cut)
 
+    def reset_trace_window(self):
+        if self.mean_cancel:self.mean_cancel.set()
+        self.trace_window=self.mean_key=self.mean_value=self.mean_cancel=None
+
+    def toggle_movie(self):
+        if self.movie_saved is not None:
+            self.stop();self.active_tab()
+            if self.result:self.status.set(self.summary())
+            return
+        if not self.result:return
+        s=self.result[2]
+        if s.t is None or s.y is None:return
+        n=self.ds.shape[s.t]
+        try:first,last=int(self.lo.get()),int(self.hi.get())
+        except ValueError:first,last=-1,-1
+        if not 0<=first<=last<n:
+            self.status.set(f"Use 0 ≤ first ≤ last ≤ {n-1}.");return
+        self.movie_bounds=(first,last) if first!=last else (0,n-1)
+        self.movie_saved=self.result
+        self.play_button.configure(text="Stop movie")
+        self.read_frame(self.movie_bounds[0])
+
+    def read_frame(self,index):
+        self.movie_job=None
+        if self.movie_saved is not None:
+            self.read_selection(replace(self.movie_saved[2],start=index,end=index))
+
     def stop(self):
         if self.cancel:self.cancel.set()
+        if self.movie_saved is not None:
+            if self.movie_job is not None:self.root.after_cancel(self.movie_job)
+            self.serial+=1
+            self.result=self.movie_saved;self.movie_saved=self.movie_job=None
+            self.frame_label.set("");self.play_button.configure(text="Play movie")
+            if self.tabs.select()==str(self.map):self.draw_map()
 
     def compute(self):
         if not self.roles:return
@@ -455,7 +495,12 @@ class Viewer:
             if not 0<=s.start<=s.end<n:raise ValueError(f"Use 0 ≤ first ≤ last ≤ {n-1}.")
             if s.stride<1:raise ValueError("Spatial stride must be positive.")
         except ValueError as exc:self.status.set(str(exc));return
-        self.stop();self.serial+=1;serial=self.serial
+        self.stop();self.reset_trace_window()
+        self.read_selection(s)
+
+    def read_selection(self,s):
+        if self.cancel:self.cancel.set()
+        self.serial+=1;serial=self.serial
         evt=self.cancel=threading.Event();self.status.set("Reading field…")
         src,path=self.ds.file.filename,self.ds.name
         axes=list(self.axes);single_trace=self.trace_only()
@@ -507,18 +552,33 @@ class Viewer:
                         else:
                             self.matches.delete(0,"end");self.matches.insert("end","Search failed: "+value)
                     continue
+                if kind=="trace_mean":
+                    if serial is self.mean_cancel:
+                        self.mean_value=value
+                        if self.result and self.tabs.select()==str(self.line):self.draw_line()
+                    continue
                 if serial!=self.serial:continue
                 if kind=="progress":self.status.set(f"Reading field   {value}%")
-                elif kind=="error":self.status.set(value)
+                elif kind=="error":
+                    self.stop();self.status.set(value)
                 else:
                     self.result,self.scalar_mean=value
                     self.status.set(self.summary())
+                    s=self.result[2]
+                    can_play=s.y is not None and s.t is not None and self.ds.shape[s.t]>1
+                    self.play_button.configure(state="normal" if can_play else "disabled")
                     self.active_tab()
+                    if self.movie_saved is not None:
+                        first,last=self.movie_bounds
+                        self.frame_label.set(f"t = {s.start}")
+                        following=first if s.start==last else s.start+1
+                        self.movie_job=self.root.after(120,self.read_frame,following)
         except queue.Empty:pass
         self.timer=self.root.after(80,self.poll)
 
     def summary(self):
         _,_,s=self.result
+        if self.movie_saved is not None:return f"Movie · timestep {s.start} · color scale per frame"
         msg=f"Time mean · indices {s.start}–{s.end} inclusive · {s.end-s.start+1} sample{'s' if s.start!=s.end else ''}" if s.t is not None or self.trace_only() else "Static field"
         if s.stride>1:msg+=f"    ·    spatial stride {s.stride}"
         return msg
@@ -536,6 +596,7 @@ class Viewer:
     def active_tab(self):
         if not self.result:return
         tab=self.tabs.select()
+        if self.movie_saved is not None and tab!=str(self.map):self.stop()
         if tab==str(self.map):self.draw_map()
         elif tab==str(self.line):self.draw_line()
 
@@ -672,6 +733,41 @@ class Viewer:
         if k=="Radial profile":return coords[0],a[:,self.z],self.axis_label(s.y)
         return coords[1],a[self.r,:],self.axis_label(s.x)
 
+    def selected_trace_mean(self,first,last,samples):
+        if self.trace_window is None:
+            a=self.result[0]
+            return self.scalar_mean if self.trace_only() else (a[self.r,self.z] if a.ndim==2 else a[self.z])
+        s=self.result[2]
+        if samples.size==self.ds.shape[s.t]:
+            segment=samples[first:last+1]
+            finite=segment[np.isfinite(segment)]
+            return finite.mean(dtype=float) if finite.size else np.nan
+        # The displayed trace is decimated. Read this one cell at every selected step.
+        key=(self.z,self.r,first,last)
+        if key!=self.mean_key:
+            if self.mean_cancel:self.mean_cancel.set()
+            evt=self.mean_cancel=threading.Event()
+            self.mean_key=key;self.mean_value=None
+            filename,path=self.ds.file.filename,self.ds.name
+            indices=list(s.fixed);indices[s.x]=self.z*s.stride;indices[s.y]=self.r*s.stride
+            def work():
+                total=0.;count=0
+                try:
+                    with h5py.File(filename,"r") as f:
+                        source=f[path].fields(s.member) if s.member else f[path]
+                        for k in range(first,last+1,65536):
+                            if evt.is_set():return
+                            indices[s.t]=slice(k,min(k+65536,last+1))
+                            values=source[tuple(indices)]
+                            if np.iscomplexobj(values):values=np.abs(values)
+                            finite=values[np.isfinite(values)]
+                            total+=finite.sum(dtype=float);count+=finite.size
+                    result=total/count if count else np.nan
+                except (ValueError,OSError) as exc:result=str(exc)
+                self.queue.put((evt,"trace_mean",result))
+            threading.Thread(target=work,daemon=True).start()
+        return self.mean_value
+
     def draw_line(self):
         if not self.result:return
         p=self.line
@@ -701,18 +797,15 @@ class Viewer:
             else:self.z_controls.pack_forget()
             self.cut_label.configure(text="z index" if self.kind.get()=="Radial profile" or (trace and s.y is None) else "r index")
             if trace:
-                left,right=s.start,s.end
+                first,last=self.trace_window or (s.start,s.end)
+                left,right=first,last
                 if self.pending is not None:left=right=self.pending
                 ax.axvline(left,color="#b35b12",lw=1)
                 if left!=right:ax.axvspan(left,right,color="#e3a53e",alpha=.18);ax.axvline(right,color="#b35b12",lw=1)
-                if self.pending is None:
-                    a=self.result[0]
-                    mean=self.scalar_mean if self.trace_only() else (a[self.r,self.z] if a.ndim==2 else a[self.z])
-                    if mean is not None and np.isfinite(mean) and (not self.line_log.get() or mean>0):
-                        ax.hlines(mean,s.start-.25,s.end+.25,color="#008977",lw=2.5,label="Window mean")
-                        ax.legend(loc="best",frameon=False)
-                first,last=s.start,s.end
-                value=self.scalar_mean if self.trace_only() else (self.result[0][self.r,self.z] if s.y is not None else self.result[0][self.z])
+                value=self.selected_trace_mean(first,last,y)
+                if self.pending is None and isinstance(value,(float,np.floating)) and np.isfinite(value) and (not self.line_log.get() or value>0):
+                    ax.hlines(value,first-.25,last+.25,color="#008977",lw=2.5,label="Window mean")
+                    ax.legend(loc="best",frameon=False)
             else:
                 if self.spatial_range:
                     first,last=self.spatial_range
@@ -724,7 +817,9 @@ class Viewer:
                 value=finite.mean(dtype=float) if finite.size else np.nan
                 first,last=first*s.stride,last*s.stride
             units=string(self.ds.attrs.get("units",""))
-            average=f"{value:.7g}" if np.isfinite(value) else "undefined"
+            if value is None:average="calculating…"
+            elif isinstance(value,str):average=value
+            else:average=f"{value:.7g}" if np.isfinite(value) else "undefined"
             message=f"Indices {first}–{last} · Average = {average} {units}".rstrip()
             if trace and self.pending is not None:
                 message=f"First index {self.pending} · Click the last index"
@@ -752,6 +847,7 @@ class Viewer:
                 self.lo.set(str(first));self.hi.set(str(last))
                 if self.result[2].y is None:self.compute()
                 else:
+                    self.trace_window=(first,last)
                     self.draw_line()
                     self.status.set(f"Indices {first}–{last} selected. Press Apply to update the field.")
             else:self.spatial_range=(first,last);self.draw_line()
@@ -848,6 +944,7 @@ class Viewer:
             try:
                 x,y,label=self.line_data()
                 meta=self.provenance();meta.update(profile=self.kind.get(),z_index=self.z*self.result[2].stride,r_index=self.r*self.result[2].stride)
+                if self.kind.get()=="Time trace":meta["trace_window"]=self.trace_window or (self.result[2].start,self.result[2].end)
                 with open(dest,"w",newline="",encoding="utf-8") as f:
                     f.write("# "+json.dumps(meta)+"\n")
                     w=csv.writer(f);w.writerow([label,self.ds.name]);w.writerows(zip(x,y))
@@ -855,6 +952,7 @@ class Viewer:
             except (OSError,ValueError) as exc:self.status.set(str(exc))
 
     def close(self):
+        self.reset_trace_window()
         self.stop();self.clear_cut_job()
         if self.search_cancel:self.search_cancel.set()
         if self.file:self.file.close()
