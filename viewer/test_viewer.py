@@ -189,6 +189,66 @@ class Interface(unittest.TestCase):
         self.assertIsNone(u.movie_saved)
         self.assertIs(u.result,original)
 
+    def test_volume_slice_and_full_grid_scroll(self):
+        u=self.ui;u.file.close();u.file=None
+        data=np.arange(82*47*3*4,dtype=float).reshape(82,47,3,4)
+        with h5py.File(self.path,"a") as f:f["volume"]=data
+        u.open(self.path);self.root.update();self.select("volume")
+        self.assertEqual(u.roles,[0,1,3])
+        u.lo.set("1");u.hi.set("2");u.compute()
+        self.wait(lambda:u.result[2].end==2)
+        u.slice_value.set("2");u.apply_slice()
+        self.wait(lambda:u.result[2].fixed[2]==2)
+        np.testing.assert_array_equal(u.result[0],data[:,:,2,1:3].mean(-1).T)
+        for cmap in ("twilight","twilight_shifted","hsv"):
+            u.palette.set(cmap);u.draw_map()
+            self.assertEqual(u.map.ax.collections[0].cmap.name,cmap)
+        u.kind.set("Time trace");u.change_kind()
+        np.testing.assert_array_equal(u.line_data()[1],data[0,0,2,:])
+        u.tabs.select(u.grid);self.root.update()
+        g=u.grid;g.scroll(0,"moveto",1);g.scroll(1,"moveto",1)
+        self.assertEqual(g.data[-1][0],"81");self.assertEqual(g.data[0][-1],"46")
+        self.assertEqual(float(g.data[-1][-1]),data[-1,-1,2,3])
+        g.transpose();g.scroll(0,"moveto",1);g.scroll(1,"moveto",1)
+        self.assertEqual(g.data[-1][0],"46");self.assertEqual(g.data[0][-1],"81")
+        g.scroll(0,"moveto",0);g.scroll(1,"moveto",0)
+        self.assertEqual(float(g.data[1][1]),data[0,0,2,3])
+
+    def test_profile_movie_and_log_magnitudes(self):
+        u=self.ui;u.file.close();u.file=None
+        signed=-self.data-1
+        with h5py.File(self.path,"a") as f:
+            f["field"][...]=signed
+            f["profile"][...]=signed[:,0,:]
+        u.open(self.path);self.root.update();self.select("field")
+        u.log.set(True);u.draw_map()
+        self.assertEqual(u.map.ax.collections[0].norm.vmin,abs(signed[0,0,-1]))
+        self.select("profile")
+        original=u.result
+        u.line_log.set(True);u.draw_line()
+        u.lo.set("1");u.hi.set("3");u.profile_play.invoke()
+        self.wait(lambda:u.frame_label.get()=="t = 2")
+        np.testing.assert_array_equal(u.line.ax.lines[0].get_ydata(),abs(signed[:,0,2]))
+        np.testing.assert_array_equal(u.line_data()[1],signed[:,0,2])
+        u.profile_play.invoke()
+        self.assertIs(u.result,original)
+        np.testing.assert_allclose(u.line.ax.lines[0].get_ydata(),abs(original[0]))
+
+    def test_saved_dimension_label(self):
+        import json
+        u=self.ui;self.select("field");u.settings()
+        dialog=next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
+        panel=dialog.winfo_children()[0]
+        names=sorted((w for w in panel.winfo_children() if w.winfo_class()=="TEntry"
+                      and int(w.grid_info()["column"])==3),key=lambda w:int(w.grid_info()["row"]))
+        names[1].insert(0,"radius")
+        next(w for w in panel.winfo_children() if w.winfo_class()=="TButton").invoke()
+        self.assertEqual(json.loads(u.config_file.read_text())["axis_names"]["3"][1],"radius")
+        self.assertIn("radius",u.map.ax.get_xlabel())
+        self.select("profile");self.select("field")
+        self.assertIn("radius",u.grid.labels[1])
+        self.assertIn("radius =",u.field_readout(1,1))
+
     def test_profiles(self):
         u=self.ui;self.select("profile");u.lo.set("1");u.hi.set("5");u.compute()
         self.wait(lambda:u.result[2].end==5)

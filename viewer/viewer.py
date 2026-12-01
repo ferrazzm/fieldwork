@@ -27,14 +27,14 @@ INK="#1c2442"
 MUTED="#60708a"
 ACCENT="#4144b5"
 PALE="#f1f3fa"
-PALETTES=("jet","viridis","plasma","magma","cividis","turbo","coolwarm","gray")
+PALETTES=("jet","viridis","plasma","magma","cividis","turbo","coolwarm","gray","twilight","twilight_shifted","hsv")
 mpl.rcParams.update({"mathtext.fontset":"cm","axes.formatter.use_mathtext":True,"axes.spines.top":False,
                      "axes.spines.right":False,"axes.edgecolor":"#bac3d3","axes.labelcolor":INK,
                      "xtick.color":MUTED,"ytick.color":MUTED,"axes.labelsize":13,"axes.labelpad":6,
                      "figure.facecolor":"white","savefig.bbox":"tight"})
 
 
-def math_label(name,unit=""):
+def math_label(name,unit="",magnitude=False):
     # Keep HDF5 names literal inside math text; handle conventional subscripts separately.
     symbols={"z":"z","r":"r","t":"t","time":"t","n_e":r"n_{e}","T_e":r"T_{e}","J_z":r"J_{z}"}
     def literal(value):
@@ -45,6 +45,7 @@ def math_label(name,unit=""):
     if name not in symbols and re.fullmatch(r"[A-Za-z]_[a-zA-Z0-9]+",name):
         base,sub=name.split("_",1)
         body=base+"_{"+literal(sub)+"}"
+    if magnitude:body=r"\left|"+body+r"\right|"
     if unit:
         supers=str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺","0123456789-+")
         parts=re.split(r"(?:\^\{?([+-]?\d+)\}?|([⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+))",unit)
@@ -100,8 +101,12 @@ class Viewer:
         self.trace_window=None;self.mean_key=None;self.mean_cancel=None;self.mean_value=None
         self.movie_saved=None;self.movie_job=None;self.movie_bounds=None
         self.config_file=Path(os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME") or (Path.home()/".config"))/"Fieldwork"/"display.json"
-        try:palette=json.loads(self.config_file.read_text()).get("palette","jet")
-        except (OSError,ValueError,AttributeError):palette="jet"
+        try:config=json.loads(self.config_file.read_text())
+        except (OSError,ValueError):config={}
+        if not isinstance(config,dict):config={}
+        palette=config.get("palette","jet")
+        self.axis_names=config.get("axis_names",{})
+        if not isinstance(self.axis_names,dict):self.axis_names={}
         self.palette=tk.StringVar(value=palette if palette in PALETTES else "jet")
         self.lo=tk.StringVar(value="0");self.hi=tk.StringVar(value="0")
         self.lines=tk.StringVar(value="0");self.stride=tk.StringVar(value="1")
@@ -180,6 +185,12 @@ class Viewer:
         ttk.Button(timebar,text="Cancel",command=self.stop).pack(side="left")
         self.time_info=tk.StringVar()
         ttk.Label(timebar,textvariable=self.time_info,style="Muted.TLabel").pack(side="left",padx=9)
+        self.slice_bar=ttk.Frame(self.workspace)
+        self.slice_label=ttk.Label(self.slice_bar);self.slice_label.pack(side="left",padx=(8,4))
+        self.slice_value=tk.StringVar(value="0");self.slice_dim=None
+        self.slice_box=index_spinbox(self.slice_bar,self.slice_value,self.apply_slice)
+        self.slice_box.pack(side="left")
+        self.slice_box.bind("<Return>",lambda e:self.apply_slice())
         self.tabs=ttk.Notebook(self.workspace);self.tabs.pack(fill="both",expand=True)
         self.map=PlotPanel(self.tabs);self.line=PlotPanel(self.tabs)
         self.map.fig.set_layout_engine("compressed",w_pad=.035,h_pad=.035)
@@ -197,6 +208,11 @@ class Viewer:
         self.frame_label=tk.StringVar()
         ttk.Label(c,textvariable=self.frame_label,style="Muted.TLabel").pack(side="left")
         c=self.line.controls
+        playback=ttk.Frame(self.line)
+        playback.pack(before=self.line.toolbar,side="bottom",fill="x")
+        self.profile_play=ttk.Button(playback,text="Play movie",command=self.toggle_movie,state="disabled")
+        self.profile_play.pack(side="left")
+        ttk.Label(playback,textvariable=self.frame_label).pack(side="left",padx=8)
         self.mode_buttons={}
         for name,caption in (("Axial profile","Axial"),("Radial profile","Radial"),("Time trace","Time trace")):
             button=ttk.Radiobutton(c,text=caption,value=name,variable=self.kind,command=self.change_kind,style="Mode.TRadiobutton")
@@ -207,7 +223,7 @@ class Viewer:
         self.cut_entry.pack(side="left")
         self.trace_z=tk.StringVar(value="0")
         self.z_controls=ttk.Frame(c)
-        ttk.Label(self.z_controls,text="z index").pack(side="left",padx=(8,3))
+        self.z_caption=ttk.Label(self.z_controls,text="z index");self.z_caption.pack(side="left",padx=(8,3))
         self.z_step=index_spinbox(self.z_controls,self.trace_z,self.apply_cut,width=4)
         self.z_step.pack(side="left")
         self.trace_z.trace_add("write",self.queue_cut)
@@ -370,7 +386,7 @@ class Viewer:
 
 
     def invalidate(self):
-        self.reset_trace_window();self.play_button.configure(state="disabled")
+        self.reset_trace_window();self.play_button.configure(state="disabled");self.profile_play.configure(state="disabled")
         self.stop();self.serial+=1;self.result=None;self.pending=None
         self.spatial_range=None;self.trace_cache=None
         self.clear_cut_job()
@@ -383,6 +399,7 @@ class Viewer:
         obj=self.file if overview else self.file[self.items[selected[0]]]
         self.invalidate()
         self.ds=obj if isinstance(obj,h5py.Dataset) else None
+        self.slice_bar.pack_forget();self.slice_dim=None
         self.roles=[];self.axes=axis_info(obj) if self.ds is not None and obj.shape is not None else []
         self.title.set(obj.name.split("/")[-1] or "File overview")
         self.details.set(obj.name+(f"    ·    {obj.shape}    ·    {obj.dtype}" if self.ds is not None else ""))
@@ -396,7 +413,11 @@ class Viewer:
         if not self.axes or 0 in obj.shape or (obj.dtype.kind not in "fiucb" and not self.member):
             self.tabs.select(self.grid);self.status.set("Raw dataset values");return
         labels=[a[0].lower() for a in self.axes]
-        if obj.ndim>=3:
+        if obj.ndim==4:
+            t=next((d for d,label in enumerate(labels) if label in ("t","time","times","timestep")),3)
+            spatial=[d for d in range(4) if d!=t]
+            x,y=spatial[:2]
+        elif obj.ndim>=3:
             x,y,t=0,1,2
         elif obj.ndim==2:
             static=labels[1] in ("r","radial","radius","y")
@@ -407,7 +428,7 @@ class Viewer:
             if d is not None and self.axes[d][0].startswith("dim "):
                 name=label if obj.ndim>1 else "index"
                 self.axes[d]=(name,*self.axes[d][1:])
-        self.grid.reset(obj,self.axes)
+        self.grid.reset(obj,self.display_axes())
         last=obj.shape[t]-1 if t is not None else 0
         self.lo.set(str(last) if y is not None else "0")
         self.hi.set(str(last if obj.ndim>1 else obj.shape[0]-1));self.cut.set("0")
@@ -418,6 +439,13 @@ class Viewer:
 
     def prepare_roles(self):
         x,y,t=self.roles
+        self.slice_bar.pack_forget()
+        self.slice_dim=next((d for d in range(4) if d not in self.roles),None) if self.ds.ndim==4 and None not in self.roles else None
+        if self.slice_dim is not None:
+            d=self.slice_dim
+            self.slice_label.configure(text=f"{self.axis_name(d)} slice index")
+            self.slice_value.set(str(self.fixed[d]));self.slice_box.configure(to=self.ds.shape[d]-1)
+            self.slice_bar.pack(before=self.tabs,fill="x",pady=(0,6))
         time=t is not None or self.ds.ndim==1 and self.axes[0][0].lower() in ("time","times","t","index")
         for w in self.time_controls:w.configure(state="normal" if time else "disabled")
         n=self.ds.shape[t if t is not None else 0]
@@ -430,6 +458,21 @@ class Viewer:
         for w in self.time_controls[:2]:w.configure(to=n-1)
         self.grid.configure_time(t,int(self.hi.get()) if t is not None else 0)
         self.tabs.tab(self.map,state="normal" if y is not None else "disabled")
+
+    def apply_slice(self):
+        d=self.slice_dim
+        if d is None:return
+        try:index=int(self.slice_value.get())
+        except ValueError:index=-1
+        if not 0<=index<self.ds.shape[d]:
+            self.status.set(f"Use a slice index from 0 to {self.ds.shape[d]-1}.");return
+        self.stop()
+        self.fixed[d]=index;self.trace_cache=None;self.reset_trace_window()
+        if d not in self.grid.axes():
+            idx=self.grid.indices();idx[d]=index
+            self.grid.origin.set(", ".join(map(str,idx)));self.grid.render()
+        if self.result:self.read_selection(replace(self.result[2],fixed=tuple(self.fixed)))
+        else:self.compute()
 
     def step_window(self,var):
         try:
@@ -461,7 +504,9 @@ class Viewer:
             return
         if not self.result:return
         s=self.result[2]
-        if s.t is None or s.y is None:return
+        if s.t is None or self.ds.shape[s.t]<2:return
+        self.movie_tab=self.tabs.select()
+        if self.movie_tab==str(self.line) and self.kind.get()=="Time trace":return
         n=self.ds.shape[s.t]
         try:first,last=int(self.lo.get()),int(self.hi.get())
         except ValueError:first,last=-1,-1
@@ -469,7 +514,7 @@ class Viewer:
             self.status.set(f"Use 0 ≤ first ≤ last ≤ {n-1}.");return
         self.movie_bounds=(first,last) if first!=last else (0,n-1)
         self.movie_saved=self.result
-        self.play_button.configure(text="Stop movie")
+        self.play_button.configure(text="Stop movie");self.profile_play.configure(text="Stop movie")
         self.read_frame(self.movie_bounds[0])
 
     def read_frame(self,index):
@@ -483,7 +528,7 @@ class Viewer:
             if self.movie_job is not None:self.root.after_cancel(self.movie_job)
             self.serial+=1
             self.result=self.movie_saved;self.movie_saved=self.movie_job=None
-            self.frame_label.set("");self.play_button.configure(text="Play movie")
+            self.frame_label.set("");self.play_button.configure(text="Play movie");self.profile_play.configure(text="Play movie")
             if self.tabs.select()==str(self.map):self.draw_map()
 
     def compute(self):
@@ -578,7 +623,7 @@ class Viewer:
 
     def summary(self):
         _,_,s=self.result
-        if self.movie_saved is not None:return f"Movie · timestep {s.start} · color scale per frame"
+        if self.movie_saved is not None:return f"Movie · timestep {s.start}"+(" · color scale per frame" if self.movie_tab==str(self.map) else "")
         msg=f"Time mean · indices {s.start}–{s.end} inclusive · {s.end-s.start+1} sample{'s' if s.start!=s.end else ''}" if s.t is not None or self.trace_only() else "Static field"
         if s.stride>1:msg+=f"    ·    spatial stride {s.stride}"
         return msg
@@ -586,17 +631,27 @@ class Viewer:
     def trace_only(self):
         return self.ds is not None and self.ds.ndim==1 and self.kind.get()=="Time trace"
 
+    def axis_name(self,d):
+        names=self.axis_names.get(str(len(self.axes)),[])
+        if isinstance(names,list) and d<len(names) and isinstance(names[d],str) and names[d]:
+            return names[d]
+        return self.axes[d][0]
+
+    def display_axes(self):
+        return [(self.axis_name(i),path,unit) for i,(_,path,unit) in enumerate(self.axes)]
+
     def axis_label(self,d):
         name,path,unit=self.axes[d]
+        name=self.axis_name(d)
         return math_label(name,unit or ("index" if not path and name!="index" else ""))
 
-    def value_label(self):
-        return math_label(self.member or self.ds.name.rsplit("/",1)[-1],string(self.ds.attrs.get("units","")))
+    def value_label(self,magnitude=False):
+        return math_label(self.member or self.ds.name.rsplit("/",1)[-1],string(self.ds.attrs.get("units","")),magnitude)
 
     def active_tab(self):
         if not self.result:return
         tab=self.tabs.select()
-        if self.movie_saved is not None and tab!=str(self.map):self.stop()
+        if self.movie_saved is not None and tab!=self.movie_tab:self.stop()
         if tab==str(self.map):self.draw_map()
         elif tab==str(self.line):self.draw_line()
 
@@ -612,7 +667,7 @@ class Viewer:
             count=int(self.lines.get())
             if not 0<=count<=100:raise ValueError("Choose 0–100 contour lines.")
             ok=np.isfinite(a) & (a!=0)
-            if self.log.get():ok &= a>0
+            if self.log.get():a=np.abs(a.astype(float,copy=False))
             if not ok.any() and np.all(a==0):
                 p.reset();ax=p.ax=p.fig.add_subplot()
                 ax.set_facecolor("white")
@@ -642,11 +697,11 @@ class Viewer:
                     return "$"+coeff+r"\times 10^{"+str(int(power))+"}$"
                 return "$"+number+"$"
             bar.ax.set_yticklabels([tick_label(v) for v in ticks])
-            bar.set_label(self.value_label())
+            bar.set_label(self.value_label(self.log.get()))
             self.orient_map(ax,coords,s)
             ax.plot(r[min(self.r,len(r)-1)],z[min(self.z,len(z)-1)],marker="+",ms=10,mew=1.5,color="white",clip_on=False)
             p.fit();p.canvas.draw_idle()
-            extra=f"    ·    {np.sum(np.isfinite(a)&(a<=0))} nonpositive values masked" if self.log.get() else ""
+            extra=f"    ·    {np.sum(np.isfinite(a)&(a<=0))} zero values masked" if self.log.get() else ""
             self.status.set(self.summary()+extra)
         except (ValueError,TypeError,IndexError) as exc:p.note(str(exc));self.status.set(str(exc))
 
@@ -666,7 +721,7 @@ class Viewer:
         ri=int(np.argmin(abs(r-x)));zi=int(np.argmin(abs(z-y)))
         name=self.member or self.ds.name.rsplit("/",1)[-1]
         units=string(self.ds.attrs.get("units",""))
-        return f"z = {z[zi]:.7g}   r = {r[ri]:.7g}   {name} = {a[ri,zi]:.7g} {units}".rstrip()
+        return f"{self.axis_name(selection.x)} = {z[zi]:.7g}   {self.axis_name(selection.y)} = {r[ri]:.7g}   {name} = {a[ri,zi]:.7g} {units}".rstrip()
 
     def click_map(self,e):
         if not self.result or self.map.toolbar.mode or e.inaxes is None or e.inaxes!=self.map.ax or e.button!=1:return
@@ -678,6 +733,7 @@ class Viewer:
         self.status.set(self.summary()+"    ·    "+self.field_readout(e.xdata,e.ydata))
 
     def change_kind(self):
+        if self.movie_saved is not None:self.stop()
         self.pending=None;self.spatial_range=None
         self.sync_cuts()
         self.draw_line()
@@ -718,7 +774,7 @@ class Viewer:
         k=self.kind.get()
         if k=="Time trace":
             if self.trace_only():
-                return coords[0],a,math_label("t","index")
+                return coords[0],a,math_label(self.axis_name(0) if self.axis_names.get("1") else "t","index")
             key=list(s.fixed);key[s.x]=self.z*s.stride
             if s.y is not None:key[s.y]=self.r*s.stride
             cache=(tuple(key),s.t,s.member)
@@ -728,7 +784,7 @@ class Viewer:
                 source=self.ds.fields(s.member) if s.member else self.ds
                 vals=source[tuple(key)]
                 self.trace_cache=(cache,np.arange(0,n,step),np.abs(vals) if np.iscomplexobj(vals) else vals)
-            return *self.trace_cache[1:], math_label("t","index")
+            return *self.trace_cache[1:], math_label(self.axis_name(s.t),"index")
         if a.ndim==1:return coords[0],a,self.axis_label(s.x)
         if k=="Radial profile":return coords[0],a[:,self.z],self.axis_label(s.y)
         return coords[1],a[self.r,:],self.axis_label(s.x)
@@ -749,7 +805,8 @@ class Viewer:
             evt=self.mean_cancel=threading.Event()
             self.mean_key=key;self.mean_value=None
             filename,path=self.ds.file.filename,self.ds.name
-            indices=list(s.fixed);indices[s.x]=self.z*s.stride;indices[s.y]=self.r*s.stride
+            indices=list(s.fixed);indices[s.x]=self.z*s.stride
+            if s.y is not None:indices[s.y]=self.r*s.stride
             def work():
                 total=0.;count=0
                 try:
@@ -775,17 +832,22 @@ class Viewer:
             x,y,label=self.line_data();trace=self.kind.get()=="Time trace"
             s=self.result[2]
             p.reset();ax=p.ax=p.fig.add_subplot()
+            playable=s.t is not None and self.ds.shape[s.t]>1 and not trace
+            self.profile_play.configure(state="normal" if playable else "disabled")
             ok=np.isfinite(y) & np.isfinite(x)
+            display_y=y
+            if self.x_log.get():x=np.abs(np.asarray(x,dtype=float))
+            if self.line_log.get():display_y=np.abs(np.asarray(y,dtype=float))
             if self.x_log.get():
                 ok &= x>0
                 if not ok.any():raise ValueError("No positive finite values for Log X.")
                 ax.set_xscale("log")
             if self.line_log.get():
-                ok &= y>0
+                ok &= display_y>0
                 if not ok.any():raise ValueError("No positive finite values for Log Y.")
                 ax.set_yscale("log")
-            ax.plot(x,np.ma.array(y,mask=~ok),color=ACCENT,lw=1.6)
-            ax.set(xlabel=label,ylabel=self.value_label())
+            ax.plot(x,np.ma.array(display_y,mask=~ok),color=ACCENT,lw=1.6)
+            ax.set(xlabel=label,ylabel=self.value_label(self.line_log.get()))
             ax.grid(color="#dfe5ef",lw=.65);ax.set_axisbelow(True)
             has_cut=s.y is not None or trace and s.t is not None
             dim=s.x if self.kind.get()=="Radial profile" or (trace and s.y is None) else s.y
@@ -795,7 +857,8 @@ class Viewer:
             if trace and s.y is not None:
                 self.z_controls.pack(side="left",before=self.cut_label)
             else:self.z_controls.pack_forget()
-            self.cut_label.configure(text="z index" if self.kind.get()=="Radial profile" or (trace and s.y is None) else "r index")
+            self.cut_label.configure(text=f"{self.axis_name(dim)} index" if dim is not None else "Cut index")
+            self.z_caption.configure(text=f"{self.axis_name(s.x)} index")
             if trace:
                 first,last=self.trace_window or (s.start,s.end)
                 left,right=first,last
@@ -803,8 +866,8 @@ class Viewer:
                 ax.axvline(left,color="#b35b12",lw=1)
                 if left!=right:ax.axvspan(left,right,color="#e3a53e",alpha=.18);ax.axvline(right,color="#b35b12",lw=1)
                 value=self.selected_trace_mean(first,last,y)
-                if self.pending is None and isinstance(value,(float,np.floating)) and np.isfinite(value) and (not self.line_log.get() or value>0):
-                    ax.hlines(value,first-.25,last+.25,color="#008977",lw=2.5,label="Window mean")
+                if self.pending is None and isinstance(value,(float,np.floating)) and np.isfinite(value) and (not self.line_log.get() or value!=0):
+                    ax.hlines(abs(value) if self.line_log.get() else value,first-.25,last+.25,color="#008977",lw=2.5,label="Window mean")
                     ax.legend(loc="best",frameon=False)
             else:
                 if self.spatial_range:
@@ -835,7 +898,10 @@ class Viewer:
             t=self.result[2].t
             n=self.ds.shape[t if t is not None else 0]
             i=int(np.clip(round(e.xdata),0,n-1))
-        else:i=int(np.argmin(abs(self.line_data()[0]-e.xdata)))
+        else:
+            x=self.line_data()[0]
+            if self.x_log.get():x=np.abs(np.asarray(x,dtype=float))
+            i=int(np.argmin(abs(x-e.xdata)))
         if self.pending is None:
             self.pending=i
             if trace:self.lo.set(str(i))
@@ -860,24 +926,28 @@ class Viewer:
         ttk.Label(p,text="Contour palette").grid(row=1,column=0,sticky="w")
         ttk.Combobox(p,textvariable=palette,values=PALETTES,state="readonly",width=18).grid(row=1,column=1,sticky="w")
         stride=tk.StringVar(value=self.stride.get())
-        choices=[];roles=[];coords=[];fixed=[]
+        choices=[];roles=[];coords=[];fixed=[];aliases=[]
         row=2
         member=tk.StringVar(value=self.member)
         if self.roles:
             ttk.Label(p,text="Spatial stride").grid(row=row,column=0,sticky="w")
             ttk.Entry(p,textvariable=stride,width=10).grid(row=row,column=1,sticky="w");row+=1
-            choices=["None"]+[f"{i} · {a[0]}" for i,a in enumerate(self.axes)]
-            for name,d in zip(("Axial dimension (z)","Radial dimension (r)","Time axis"),self.roles):
+            choices=["None"]+[f"{i+1} · {self.axis_name(i)}" for i in range(len(self.axes))]
+            for name,d in zip(("First spatial axis","Second spatial axis","Time axis"),self.roles):
                 var=tk.StringVar(value=choices[d+1] if d is not None else "None");roles.append(var)
                 ttk.Label(p,text=name).grid(row=row,column=0,sticky="w")
                 ttk.Combobox(p,textvariable=var,values=choices if len(roles)>1 else choices[1:],state="readonly",width=18).grid(row=row,column=1,sticky="w");row+=1
-            for col,text in enumerate(("Dimension","Coordinate dataset","Fixed index")):
+            for col,text in enumerate(("Dimension","Coordinate dataset","Fixed index","Saved axis name")):
                 ttk.Label(p,text=text).grid(row=row,column=col,sticky="w",padx=2,pady=(10,3))
             row+=1
             for i,(name,path,unit) in enumerate(self.axes):
                 c,f=tk.StringVar(value=path),tk.StringVar(value=str(self.fixed[i]))
                 coords.append(c);fixed.append(f)
-                ttk.Label(p,text=name).grid(row=row,column=0,sticky="w")
+                saved=self.axis_names.get(str(len(self.axes)),[])
+                alias=tk.StringVar(value=saved[i] if isinstance(saved,list) and i<len(saved) else "")
+                aliases.append(alias)
+                ttk.Entry(p,textvariable=alias,width=14).grid(row=row,column=3,sticky="w")
+                ttk.Label(p,text=f"{i+1} · {name}").grid(row=row,column=0,sticky="w")
                 ttk.Entry(p,textvariable=c,width=24).grid(row=row,column=1,sticky="w")
                 ttk.Entry(p,textvariable=f,width=7).grid(row=row,column=2,sticky="w");row+=1
             if self.member:
@@ -902,6 +972,13 @@ class Viewer:
                             path=a.name;label=path.rsplit("/",1)[-1];unit=string(a.attrs.get("units",""))
                         axes.append((label,path,unit))
                     recalc=(new!=self.roles or indices!=self.fixed or axes!=self.axes or stride.get()!=self.stride.get() or member.get()!=self.member)
+                    names=[v.get().strip() for v in aliases]
+                    renamed=names!=self.axis_names.get(str(len(axes)),[""]*len(axes))
+                    self.axis_names[str(len(axes))]=names
+                    if renamed or recalc:
+                        self.grid.rename_axes([(self.axis_name(i),path,unit) for i,(_,path,unit) in enumerate(axes)])
+                    if renamed and not recalc and self.slice_dim is not None:
+                        self.slice_label.configure(text=f"{self.axis_name(self.slice_dim)} slice index")
                     if recalc:
                         if new[2]!=self.roles[2]:
                             last=self.ds.shape[new[2]]-1 if new[2] is not None else 0
@@ -913,8 +990,8 @@ class Viewer:
                 self.palette.set(palette.get())
                 try:
                     self.config_file.parent.mkdir(parents=True,exist_ok=True)
-                    self.config_file.write_text(json.dumps({"palette":self.palette.get()}))
-                except OSError:pass
+                    self.config_file.write_text(json.dumps({"palette":self.palette.get(),"axis_names":self.axis_names}))
+                except OSError as exc:raise ValueError(f"Could not save display settings: {exc}") from exc
                 win.destroy()
                 if recalc:self.compute()
                 else:self.active_tab()

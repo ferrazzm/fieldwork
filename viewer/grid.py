@@ -92,8 +92,6 @@ class ArrayGrid(ttk.Frame):
         w=ttk.Entry(nav,textvariable=self.origin,width=16)
         w.pack(side="left",padx=5);w.bind("<Return>",lambda e:self.render())
         ttk.Button(nav,text="Go",command=self.render).pack(side="left",padx=(0,6))
-        for label,axis,direction in (("↑ Rows",0,-1),("↓ Rows",0,1),("← Cols",1,-1),("→ Cols",1,1)):
-            ttk.Button(nav,text=label,command=lambda a=axis,d=direction:self.page(a,d)).pack(side="left",padx=1)
         self.time_dim=None
         self.time=tk.StringVar(value="0")
         self.timebar=ttk.Frame(self)
@@ -106,9 +104,13 @@ class ArrayGrid(ttk.Frame):
         box=self.body=ttk.Frame(self);box.pack(fill="both",expand=True)
         self.gridview=ttk.Treeview(box,show="tree headings",style="Data.Treeview",selectmode="extended")
         self.gridview.column("#0",width=74,stretch=False)
-        for orient,side,fill,meth in (("vertical","right","y",self.gridview.yview),("horizontal","bottom","x",self.gridview.xview)):
-            s=ttk.Scrollbar(box,orient=orient,command=meth);s.pack(side=side,fill=fill)
-            self.gridview.configure(**{fill+"scrollcommand":s.set})
+        self.bars=[]
+        for axis,(orient,side,fill) in enumerate((("vertical","right","y"),("horizontal","bottom","x"))):
+            bar=ttk.Scrollbar(box,orient=orient,command=lambda *args,a=axis:self.scroll(a,*args))
+            bar.pack(side=side,fill=fill);self.bars.append(bar)
+        self.gridview.bind("<Configure>",self.resize)
+        for event in ("<MouseWheel>","<Button-4>","<Button-5>","<Shift-MouseWheel>","<Shift-Button-4>","<Shift-Button-5>"):
+            self.gridview.bind(event,self.wheel)
         self.gridview.pack(fill="both",expand=True)
         self.gridview.tag_configure("alternate",background="#f2f5fb")
         self.gridview.bind("<Control-c>",lambda e:self.copy())
@@ -145,6 +147,14 @@ class ArrayGrid(ttk.Frame):
         self.origin_label.configure(text="Indices ("+", ".join(a[0] for a in axes)+")" if axes else "Indices")
         self.render()
 
+    def rename_axes(self,axes):
+        row,col=self.axes()
+        self.labels=[f"{i} · {axis[0]}" for i,axis in enumerate(axes)]
+        for box in self.axisboxes:box.configure(values=["—"]+self.labels)
+        for var,dim in ((self.rvar,row),(self.cvar,col)):
+            var.set(self.labels[dim] if dim is not None else "—")
+        self.origin_label.configure(text="Indices ("+", ".join(a[0] for a in axes)+")")
+
     def axes(self):
         return [self.labels.index(v.get()) if v.get() in self.labels else None for v in (self.rvar,self.cvar)]
 
@@ -158,19 +168,34 @@ class ArrayGrid(ttk.Frame):
             raise ValueError("Enter a valid index for each dimension in file order.")
         return idx
 
-    def page(self,axis,direction):
+    def resize(self,event):
+        height=int(ttk.Style(self).lookup("Treeview","rowheight") or 24)
+        rows=max(1,(event.height-height-8)//height)
+        cols=max(1,(event.width-78)//112)
+        if (rows,cols)!=(self.rows,self.columns):
+            self.rows,self.columns=rows,cols
+            self.render()
+
+    def wheel(self,event):
+        up=event.num==4 or event.delta>0
+        self.scroll(int(bool(event.state & 1)),"scroll",-1 if up else 1,"units")
+        return "break"
+
+    def scroll(self,axis,action,amount,unit=None):
         if self.ds is None:return
         try:
             d=self.axes()[axis]
-            if d is None:return
+            if d is None or not self.ds.shape or not self.ds.shape[d]:return
             idx=self.indices()
-            step=(self.rows,self.columns)[axis]
-            idx[d]=max(0,min((self.ds.shape[d]-1)//step*step,idx[d]+step*direction))
+            size=(self.rows,self.columns)[axis];length=self.ds.shape[d]
+            target=round(float(amount)*length) if action=="moveto" else idx[d]+int(amount)*(size if unit=="pages" else 1)
+            idx[d]=max(0,min(max(0,length-size),target))
             self.origin.set(", ".join(map(str,idx)));self.render()
         except ValueError as exc:self.report(str(exc))
 
     def render(self):
         g=self.gridview;g.delete(*g.get_children());g.configure(columns=());self.data=[]
+        for bar in self.bars:bar.set(0,1)
         if self.ds is None:return
         try:
             ds=self.ds
@@ -179,7 +204,8 @@ class ArrayGrid(ttk.Frame):
             if self.time_dim is not None:self.time.set(str(idx[self.time_dim]))
             if r is not None and r==c:raise ValueError("Choose two different dimensions or press Transpose.")
             key=list(idx)
-            for d,size in ((r,self.rows),(c,self.columns)):
+            for bar,d,size in zip(self.bars,(r,c),(self.rows,self.columns)):
+                if d is not None:bar.set(idx[d]/ds.shape[d],min(1,(idx[d]+size)/ds.shape[d]))
                 if d is not None:key[d]=slice(idx[d],min(idx[d]+size,ds.shape[d]))
             a=np.asarray(ds[tuple(key)])
             if r is None and c is None:a=a.reshape(1,1)
