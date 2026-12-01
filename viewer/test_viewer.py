@@ -50,7 +50,7 @@ class Interface(unittest.TestCase):
         u=self.ui;self.select("field")
         u.lo.set("2");u.hi.set("6");u.compute()
         self.wait(lambda:u.result[2].end==6)
-        expected=self.data[:,:,2:7].mean(-1).T[::-1,::-1]
+        expected=self.data[:,:,2:7].mean(-1).T
         np.testing.assert_allclose(u.result[0],expected)
         u.lines.set("4");u.log.set(True);u.draw_map();self.root.update()
         self.assertIsNotNone(u.map.ax)
@@ -58,7 +58,7 @@ class Interface(unittest.TestCase):
         u.tabs.select(u.line);self.root.update()
         np.testing.assert_allclose(u.line_data()[1],expected[0])
         u.kind.set("Time trace");u.change_kind()
-        np.testing.assert_array_equal(u.line_data()[1],self.data[-1,-1,:])
+        np.testing.assert_array_equal(u.line_data()[1],self.data[0,0,:])
         self.click(8);self.click(3)
         self.assertEqual(u.result[2].end,6)
         u.time_controls[2].invoke()
@@ -81,18 +81,38 @@ class Interface(unittest.TestCase):
             ds=f["field"]
             ds[4:,:2,:]=0
         u.open(self.path);self.root.update();self.select("field")
-        self.assertTrue((u.result[0][-2:,:3]==0).all())
-        self.assertGreater(u.result[0][0,-1],0)
+        self.assertTrue((u.result[0][:2,4:]==0).all())
+        self.assertGreater(u.result[0][-1,0],0)
         u.map.canvas.draw()
         pixels=np.asarray(u.map.canvas.buffer_rgba())
-        px,py=u.map.ax.transData.transform((1,3.6)).astype(int)
+        px,py=u.map.ax.transData.transform((.5,5)).astype(int)
         np.testing.assert_array_equal(pixels[-1-py,px,:3],[255,255,255])
-        self.assertEqual(u.map.ax.get_xlim(),(0,6))
-        self.assertEqual(u.map.ax.get_ylim(),(0,4))
+        self.assertEqual(u.map.ax.get_xlim(),(0,4))
+        self.assertEqual(u.map.ax.get_ylim(),(0,6))
         u.stride.set("3");u.compute();self.wait(lambda:u.result[2].stride==3)
-        u.click_map(SimpleNamespace(inaxes=u.map.ax,button=1,xdata=3,ydata=3))
+        u.click_map(SimpleNamespace(inaxes=u.map.ax,button=1,xdata=3,ydata=6))
         u.kind.set("Time trace");u.change_kind()
-        np.testing.assert_array_equal(u.line_data()[1],self.data[3,1,:])
+        np.testing.assert_array_equal(u.line_data()[1],self.data[6,3,:])
+
+    def test_compass_rows_columns_and_cuts(self):
+        u=self.ui;u.file.close();u.file=None
+        z,r,t=np.ogrid[:100,:77,:3]
+        values=1000*z+10*r+t
+        values[40:,:17,:]=0
+        with h5py.File(self.path,"a") as f:f["Te"]=values
+        u.open(self.path);self.root.update();self.select("Te")
+        self.assertEqual(u.map.ax.get_xlim(),(0,76))
+        self.assertEqual(u.map.ax.get_ylim(),(0,99))
+        u.map.canvas.draw()
+        pixels=np.asarray(u.map.canvas.buffer_rgba())
+        for col,row,white in [(8,70,True),(40,70,False),(8,20,False)]:
+            px,py=u.map.ax.transData.transform((col,row)).astype(int)
+            self.assertEqual(bool(np.all(pixels[-1-py,px,:3]==255)),white)
+        u.click_map(SimpleNamespace(inaxes=u.map.ax,button=1,xdata=22,ydata=67))
+        for mode,expected in [("Axial profile",values[:,22,-1]),("Radial profile",values[67,:,-1]),
+                              ("Time trace",values[67,22,:])]:
+            u.kind.set(mode);u.change_kind()
+            np.testing.assert_array_equal(u.line_data()[1],expected)
 
     def test_profiles(self):
         u=self.ui;self.select("profile");u.lo.set("1");u.hi.set("5");u.compute()
@@ -117,12 +137,12 @@ class Interface(unittest.TestCase):
         for z in (0,6):
             for r in (0,4):
                 self.assertEqual(a[r,z],self.data[z,r,-1])
-                pos=u.map.ax.transData.transform((coords[1][z],coords[0][r]))
+                pos=u.map.ax.transData.transform((coords[0][r],coords[1][z]))
                 bounds=u.map.ax.bbox
-                np.testing.assert_allclose(pos,[bounds.x0 if z else bounds.x1,bounds.y0 if r else bounds.y1])
+                np.testing.assert_allclose(pos,[bounds.x0 if r else bounds.x1,bounds.y0 if z else bounds.y1])
         self.root.update();u.map.canvas.draw()
         pixels=np.asarray(u.map.canvas.buffer_rgba())
-        px,py=u.map.ax.transData.transform((coords[1][3],coords[0][2])).astype(int)
+        px,py=u.map.ax.transData.transform((coords[0][2],coords[1][3])).astype(int)
         np.testing.assert_array_equal(pixels[pixels.shape[0]-1-py,px,:3],[255,255,255])
 
     def test_wheel_grid_time_and_live_cut(self):
@@ -144,5 +164,5 @@ class Interface(unittest.TestCase):
         u.tabs.select(u.line);self.root.update()
         u.mode_buttons["Axial profile"].invoke()
         u.cut.set("3");self.wait(lambda:u.r==3)
-        np.testing.assert_allclose(u.line_data()[1],self.data[::-1,1,0])
+        np.testing.assert_allclose(u.line_data()[1],self.data[:,3,0])
         self.select("signal");self.assertEqual("Indices 0–10 · Average = 60",u.selection_text.get())

@@ -39,10 +39,6 @@ class Selection:
     method: str = "Step mean"
     member: str = ""
     component: str = "Magnitude"
-    reversed_dims: tuple = ()
-
-    def file_index(self, dim, display_index, length):
-        return length - 1 - display_index if dim in self.reversed_dims else display_index
 
 
 def coordinates(ds, axes, dim, indices):
@@ -84,9 +80,7 @@ def field(ds, s, axes, cancelled=lambda: False, progress=lambda n: None):
             mean = np.zeros_like(sums)
         key = list(s.fixed)
         for d, v in zip(spatial, dest):
-            first = s.file_index(d, v.start*s.stride, ds.shape[d])
-            last = s.file_index(d, (v.stop-1)*s.stride, ds.shape[d])
-            key[d] = slice(min(first,last), max(first,last)+1, s.stride)
+            key[d] = slice(v.start*s.stride, min(ds.shape[d],v.stop*s.stride), s.stride)
         batch = max(1, min(1024, 262144 // sums.size))
         for k in range(start, stop, batch):
             if cancelled():
@@ -98,9 +92,6 @@ def field(ds, s, axes, cancelled=lambda: False, progress=lambda n: None):
             if a.dtype.kind == "c":
                 a = {"Magnitude": np.abs, "Real": np.real, "Imaginary": np.imag}[s.component](a)
             a = a.transpose([sorted(active).index(d) for d in active]).astype(float, copy=False)
-            for axis, dim in enumerate(spatial):
-                if dim in s.reversed_dims:
-                    a = np.flip(a, axis=axis)
             if s.t is None:
                 a = a[..., None]
             valid = np.isfinite(a)

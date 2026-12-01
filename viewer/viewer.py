@@ -109,7 +109,6 @@ class Viewer:
         self.title=tk.StringVar(value="Open an HDF5 file")
         self.details=tk.StringVar();self.filename=tk.StringVar(value="No file open")
         self.selection_text=tk.StringVar()
-        self.reverse_indices=tk.BooleanVar(value=True)
         self.style()
         dpi=max(1,root.winfo_fpixels("1i")/96)
         mark=Image.open(ASSETS/"mark256.png")
@@ -350,8 +349,7 @@ class Viewer:
         if not self.roles:return
         x,y,t=self.roles
         try:
-            reversed_dims=tuple(d for d in (x,y) if not self.axes[d][1]) if y is not None and self.reverse_indices.get() else ()
-            s=Selection(x,y,t,int(self.lo.get()),int(self.hi.get()),tuple(self.fixed),int(self.stride.get()),member=self.member,reversed_dims=reversed_dims)
+            s=Selection(x,y,t,int(self.lo.get()),int(self.hi.get()),tuple(self.fixed),int(self.stride.get()),member=self.member)
             n=self.ds.shape[t if t is not None else 0]
             if not 0<=s.start<=s.end<n:raise ValueError(f"Use 0 ≤ first ≤ last ≤ {n-1}.")
             if s.stride<1:raise ValueError("Spatial stride must be positive.")
@@ -437,6 +435,9 @@ class Viewer:
         if not self.result:return
         a,coords,s=self.result
         if a.ndim!=2:return p.note("This dataset has one spatial dimension. Open Profile.")
+        # The reduction stores (r,z) for profile cuts. Contours use HDF5 rows (z) and columns (r).
+        a=a.T
+        r,z=coords
         try:
             count=int(self.lines.get())
             if not 0<=count<=100:raise ValueError("Choose 0–100 contour lines.")
@@ -453,14 +454,14 @@ class Viewer:
             if low==high:
                 delta=abs(low)*.01 or 1.;low-=delta;high+=delta
             norm=LogNorm(low,high) if self.log.get() else Normalize(low,high)
-            levels=norm.inverse(np.linspace(0,1,81));z,r=coords[1],coords[0]
+            levels=norm.inverse(np.linspace(0,1,81))
             arr=np.ma.array(a,mask=~ok)
             cmap=mpl.colormaps[self.palette.get()].with_extremes(bad="white")
             p.reset();ax=p.ax=p.fig.add_subplot()
             if min(a.shape)>1:
-                artist=ax.contourf(z,r,arr,levels=levels,cmap=cmap,norm=norm)
-                if count and np.ptp(a[ok])>0:ax.contour(z,r,arr,levels=norm.inverse(np.linspace(0,1,count+2)[1:-1]),colors=INK,linewidths=.55,alpha=.75)
-            else:artist=ax.pcolormesh(z,r,arr,cmap=cmap,norm=norm,shading="nearest")
+                artist=ax.contourf(r,z,arr,levels=levels,cmap=cmap,norm=norm)
+                if count and np.ptp(a[ok])>0:ax.contour(r,z,arr,levels=norm.inverse(np.linspace(0,1,count+2)[1:-1]),colors=INK,linewidths=.55,alpha=.75)
+            else:artist=ax.pcolormesh(r,z,arr,cmap=cmap,norm=norm,shading="nearest")
             ticks=norm.inverse(np.linspace(0,1,6))
             bar=p.fig.colorbar(artist,ax=ax,pad=.025,ticks=ticks)
             def tick_label(v):
@@ -472,7 +473,7 @@ class Viewer:
             bar.ax.set_yticklabels([tick_label(v) for v in ticks])
             bar.set_label(self.value_label())
             self.orient_map(ax,coords,s)
-            ax.plot(z[min(self.z,len(z)-1)],r[min(self.r,len(r)-1)],marker="+",ms=10,mew=1.5,color="white",clip_on=False)
+            ax.plot(r[min(self.r,len(r)-1)],z[min(self.z,len(z)-1)],marker="+",ms=10,mew=1.5,color="white",clip_on=False)
             p.fit();p.canvas.draw_idle()
             extra=f"    ·    {np.sum(np.isfinite(a)&(a<=0))} nonpositive values masked" if self.log.get() else ""
             self.status.set(self.summary()+extra)
@@ -480,16 +481,18 @@ class Viewer:
 
     def orient_map(self,ax,coords,s):
         # Physical coordinates increase rightward and upward regardless of storage order.
-        y,x=coords
+        x,y=coords
         for values,set_limits in ((x,ax.set_xlim),(y,ax.set_ylim)):
             if len(values)==1:set_limits(values[0]-.5,values[0]+.5)
             else:set_limits(min(values[0],values[-1]),max(values[0],values[-1]))
-        ax.set(xlabel=self.axis_label(s.x),ylabel=self.axis_label(s.y))
+        if not self.axes[s.x][1] and not self.axes[s.y][1]:
+            ax.set_aspect("equal",adjustable="box")
+        ax.set(xlabel=self.axis_label(s.y),ylabel=self.axis_label(s.x))
 
     def click_map(self,e):
         if not self.result or self.map.toolbar.mode or e.inaxes is None or e.inaxes!=self.map.ax or e.button!=1:return
-        y,x=self.result[1]
-        self.z=int(np.argmin(abs(x-e.xdata)));self.r=int(np.argmin(abs(y-e.ydata)))
+        x,y=self.result[1]
+        self.r=int(np.argmin(abs(x-e.xdata)));self.z=int(np.argmin(abs(y-e.ydata)))
         self.pending=None;self.spatial_range=None;self.trace_cache=None
         self.cut.set(str((self.z if self.kind.get()=="Radial profile" else self.r)*self.result[2].stride))
         self.draw_map()
@@ -521,8 +524,8 @@ class Viewer:
         if k=="Time trace":
             if self.trace_only():
                 return coords[0],a,math_label("t","index")
-            key=list(s.fixed);key[s.x]=s.file_index(s.x,self.z*s.stride,self.ds.shape[s.x])
-            if s.y is not None:key[s.y]=s.file_index(s.y,self.r*s.stride,self.ds.shape[s.y])
+            key=list(s.fixed);key[s.x]=self.z*s.stride
+            if s.y is not None:key[s.y]=self.r*s.stride
             cache=(tuple(key),s.t,s.member)
             if self.trace_cache is None or self.trace_cache[0]!=cache:
                 n=self.ds.shape[s.t];step=max(1,math.ceil(n/150000))
@@ -622,15 +625,13 @@ class Viewer:
         ttk.Combobox(p,textvariable=palette,values=PALETTES,state="readonly",width=18).grid(row=1,column=1,sticky="w")
         stride=tk.StringVar(value=self.stride.get())
         choices=[];roles=[];coords=[];fixed=[]
-        reverse=tk.BooleanVar(value=self.reverse_indices.get())
         row=2
         member=tk.StringVar(value=self.member)
         if self.roles:
             ttk.Label(p,text="Spatial stride").grid(row=row,column=0,sticky="w")
             ttk.Entry(p,textvariable=stride,width=10).grid(row=row,column=1,sticky="w");row+=1
-            ttk.Checkbutton(p,text="Reverse spatial indices on maps without coordinates",variable=reverse).grid(row=row,column=0,columnspan=3,sticky="w");row+=1
             choices=["None"]+[f"{i} · {a[0]}" for i,a in enumerate(self.axes)]
-            for name,d in zip(("Horizontal axis","Vertical axis","Time axis"),self.roles):
+            for name,d in zip(("Axial dimension (z)","Radial dimension (r)","Time axis"),self.roles):
                 var=tk.StringVar(value=choices[d+1] if d is not None else "None");roles.append(var)
                 ttk.Label(p,text=name).grid(row=row,column=0,sticky="w")
                 ttk.Combobox(p,textvariable=var,values=choices if len(roles)>1 else choices[1:],state="readonly",width=18).grid(row=row,column=1,sticky="w");row+=1
@@ -664,9 +665,8 @@ class Viewer:
                                 raise ValueError(f"Dimension {i} requires a numeric coordinate vector of length {self.ds.shape[i]}.")
                             path=a.name;label=path.rsplit("/",1)[-1];unit=string(a.attrs.get("units",""))
                         axes.append((label,path,unit))
-                    recalc=(reverse.get()!=self.reverse_indices.get() or new!=self.roles or indices!=self.fixed or axes!=self.axes or stride.get()!=self.stride.get() or member.get()!=self.member)
+                    recalc=(new!=self.roles or indices!=self.fixed or axes!=self.axes or stride.get()!=self.stride.get() or member.get()!=self.member)
                     if recalc:
-                        self.reverse_indices.set(reverse.get())
                         if new[2]!=self.roles[2]:
                             last=self.ds.shape[new[2]]-1 if new[2] is not None else 0
                             self.lo.set(str(last if new[1] is not None else 0));self.hi.set(str(last))
@@ -694,6 +694,9 @@ class Viewer:
         if dest:
             try:
                 a,coords,_=self.result
+                if a.ndim==2:
+                    a=a.T
+                    coords=coords[::-1]
                 np.savez_compressed(dest,field=a,metadata=json.dumps(self.provenance()),**dict(zip(["y","x"] if a.ndim==2 else ["x"],coords)))
                 self.status.set("Saved "+dest)
             except OSError as exc:self.status.set(str(exc))
