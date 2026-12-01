@@ -617,7 +617,7 @@ class Viewer:
                         final=self.ds.shape[chosen.t]-1
                         if (self.lo.get(),self.hi.get())==(str(final),str(final)):
                             self.lo.set(str(chosen.start));self.hi.set(str(chosen.end))
-                        if self.grid.time.get()==str(final):
+                        if chosen.t not in self.grid.axes() and self.grid.time.get()==str(final):
                             self.grid.time.set(str(chosen.end));self.grid.set_time()
                     self.status.set(self.summary())
                     s=self.result[2]

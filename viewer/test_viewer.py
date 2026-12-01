@@ -265,6 +265,20 @@ class Interface(unittest.TestCase):
         self.assertIn("radius",u.grid.labels[1])
         self.assertIn("radius =",u.field_readout(1,1))
 
+    def test_table_opens_at_display_origin(self):
+        u=self.ui;self.select("field");g=u.grid
+        u.tabs.select(g);self.root.update()
+        g.transpose();g.origin.set("3, 2, 6");g.render()
+        u.tabs.select(u.map);self.root.update()
+        u.tabs.select(g);self.root.update()
+        self.assertEqual(g.axes(),[1,0])
+        self.assertEqual(g.indices(),[0,0,6])
+        self.assertEqual(float(g.data[1][1]),self.data[0,0,6])
+        self.select("profile")
+        u.tabs.select(g);self.root.update()
+        self.assertEqual(g.indices(),[0,0])
+        self.assertEqual(g.data[0][1],"0")
+
     def test_profiles(self):
         u=self.ui;self.select("profile");u.lo.set("1");u.hi.set("5");u.compute()
         self.wait(lambda:u.result[2].end==5)

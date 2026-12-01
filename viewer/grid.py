@@ -115,6 +115,19 @@ class ArrayGrid(ttk.Frame):
         self.gridview.tag_configure("alternate",background="#f2f5fb")
         self.gridview.bind("<Control-c>",lambda e:self.copy())
         self.labels=[];self.data=[]
+        self.bind("<Map>",self.open_at_origin)
+
+    def open_at_origin(self,event):
+        if event.widget is not self or self.ds is None:return
+        if self.ds.shape is None or 0 in self.ds.shape:return
+        try:idx=self.indices()
+        except ValueError:return
+        for dim in self.axes():
+            if dim is not None:idx[dim]=0
+        self.origin.set(", ".join(map(str,idx)))
+        self.render()
+        self.gridview.xview_moveto(0)
+        self.gridview.yview_moveto(0)
 
     def configure_time(self,dim,initial):
         self.time_dim=dim
@@ -124,7 +137,7 @@ class ArrayGrid(ttk.Frame):
             self.timebox.configure(to=maximum)
             self.tlimit.configure(text=f"of {maximum}")
             self.timebar.pack(before=self.body,fill="x",pady=(0,8))
-            self.time.set(str(initial))
+            self.time.set(str(0 if dim in self.axes() else initial))
             self.set_time()
 
     def set_time(self):
