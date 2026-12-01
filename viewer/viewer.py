@@ -17,7 +17,7 @@ import matplotlib as mpl
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.colors import Normalize, LogNorm
 from matplotlib.figure import Figure
-from PIL import Image, ImageTk
+from PIL import Image, ImageTk, ImageDraw
 
 from fields import Selection, axis_info, field, string
 from grid import ArrayGrid, index_spinbox
@@ -124,7 +124,7 @@ class Viewer:
         ttk.Label(side,text="File browser",style="Section.TLabel").pack(anchor="w")
         ttk.Label(side,textvariable=self.filename,style="Muted.TLabel",wraplength=200).pack(anchor="w",pady=(2,10))
         box=ttk.Frame(side);box.pack(fill="both",expand=True)
-        self.tree=ttk.Treeview(box,show="tree",selectmode="browse")
+        self.tree=ttk.Treeview(box,show="tree",selectmode="browse",style="File.Treeview")
         self.tree.column("#0",width=int(190*dpi),minwidth=int(115*dpi))
         for orient,side_,dim,method in (("vertical","right","y",self.tree.yview),("horizontal","bottom","x",self.tree.xview)):
             s=ttk.Scrollbar(box,orient=orient,command=method);s.pack(side=side_,fill=dim)
@@ -159,6 +159,7 @@ class Viewer:
         ttk.Label(timebar,textvariable=self.time_info,style="Muted.TLabel").pack(side="left",padx=9)
         self.tabs=ttk.Notebook(self.workspace);self.tabs.pack(fill="both",expand=True)
         self.map=PlotPanel(self.tabs);self.line=PlotPanel(self.tabs)
+        self.map.fig.set_layout_engine("compressed",w_pad=.035,h_pad=.035)
         self.grid=ArrayGrid(self.tabs,self.status.set)
         for panel,name in ((self.map,"Contour"),(self.line,"Profile"),(self.grid,"Array table")):
             self.tabs.add(panel,text=name)
@@ -177,6 +178,11 @@ class Viewer:
         self.cut_label=ttk.Label(c,text="Cut index");self.cut_label.pack(side="left",padx=(10,3))
         self.cut_entry=ttk.Entry(c,textvariable=self.cut,width=6)
         self.cut_entry.pack(side="left")
+        self.trace_z=tk.StringVar(value="0")
+        self.z_controls=ttk.Frame(c)
+        ttk.Label(self.z_controls,text="z index").pack(side="left",padx=(8,3))
+        ttk.Entry(self.z_controls,textvariable=self.trace_z,width=6).pack(side="left")
+        self.trace_z.trace_add("write",self.queue_cut)
         self.cut_job=None
         self.cut.trace_add("write",self.queue_cut)
         ttk.Checkbutton(c,text="Log X",variable=self.x_log,command=self.draw_line).pack(side="left",padx=(8,0))
@@ -218,6 +224,18 @@ class Viewer:
         s.configure("Muted.TLabel",foreground=MUTED);s.configure("Status.TLabel",background=PALE,foreground=INK)
         h=int(self.root.winfo_fpixels("1i")*.29)
         s.configure("Treeview",background="white",fieldbackground="white",rowheight=h,borderwidth=0)
+        size=max(14,round(self.root.winfo_fpixels("1i")*.16))
+        self.chevrons=[]
+        for points in (((6,3),(10,7),(6,11)),((3,5),(7,9),(11,5)),()):
+            icon=Image.new("RGBA",(56,56))
+            if points:
+                ImageDraw.Draw(icon).line([(4*x,4*y) for x,y in points],fill=MUTED,width=7)
+            self.chevrons.append(ImageTk.PhotoImage(icon.resize((size,size),Image.Resampling.LANCZOS)))
+        closed,opened,leaf=self.chevrons
+        s.element_create("FileTree.indicator","image",closed,("user2",leaf),("user1",opened),sticky="w")
+        s.layout("File.Treeview.Item",[("Treeitem.padding",{"sticky":"nswe","children":[
+            ("FileTree.indicator",{"side":"left"}),("Treeitem.image",{"side":"left"}),
+            ("Treeitem.text",{"side":"left","sticky":"nswe"})]})])
         s.configure("Data.Treeview",font=("Consolas" if sys.platform=="win32" else "DejaVu Sans Mono",10))
         s.configure("Treeview.Heading",background="#e5e9f4",padding=4)
         s.map("Treeview",background=[("selected","#dce3ff")],foreground=[("selected","#121645")])
@@ -233,9 +251,9 @@ class Viewer:
         if self.file:self.file.close()
         self.file=f;self.ds=None;self.filename.set(Path(path).name)
         self.tree.delete(*self.tree.get_children());self.items.clear()
-        node=self.add("","/",f);self.populate(node);self.tree.item(node,open=True)
+        self.add_children("",f,"/")
         self.empty.pack_forget();self.workspace.pack(fill="both",expand=True)
-        self.tree.selection_set(node)
+        self.select(overview=True)
     def add(self,parent,name,obj):
         node = self.tree.insert(parent,"end",text=name)
         self.items[node] = obj.name
@@ -248,13 +266,16 @@ class Viewer:
         if not kids or kids[0] in self.items:
             return
         self.tree.delete(*kids)
-        group = self.file[self.items[node]]
+        path=self.items[node]
+        self.add_children(node,self.file[path],path)
+
+    def add_children(self,node,group,path):
         for name in group:
             try:
                 obj = group[name]
                 child = self.add(node,name,obj)
                 # Preserve the access path for links, including external links.
-                self.items[child] = self.items[node].rstrip("/")+"/"+name
+                self.items[child] = path.rstrip("/")+"/"+name
             except (KeyError,OSError,RuntimeError):
                 self.tree.insert(node,"end",text=name+"  (unavailable)")
 
@@ -269,11 +290,13 @@ class Viewer:
         self.spatial_range=None;self.trace_cache=None
         self.clear_cut_job()
         self.z=self.r=0
+        self.trace_z.set("0")
 
-    def select(self,event=None):
+    def select(self,event=None,overview=False):
         selected=self.tree.selection()
-        if not selected or selected[0] not in self.items:return
-        obj=self.file[self.items[selected[0]]];self.invalidate()
+        if not overview and (not selected or selected[0] not in self.items):return
+        obj=self.file if overview else self.file[self.items[selected[0]]]
+        self.invalidate()
         self.ds=obj if isinstance(obj,h5py.Dataset) else None
         self.roles=[];self.axes=axis_info(obj) if self.ds is not None and obj.shape is not None else []
         self.title.set(obj.name.split("/")[-1] or "File overview")
@@ -494,14 +517,22 @@ class Viewer:
         x,y=self.result[1]
         self.r=int(np.argmin(abs(x-e.xdata)));self.z=int(np.argmin(abs(y-e.ydata)))
         self.pending=None;self.spatial_range=None;self.trace_cache=None
-        self.cut.set(str((self.z if self.kind.get()=="Radial profile" else self.r)*self.result[2].stride))
+        self.sync_cuts()
         self.draw_map()
         self.status.set(self.summary()+f"    ·    Profile point z[{self.z*self.result[2].stride}], r[{self.r*self.result[2].stride}]")
 
     def change_kind(self):
         self.pending=None;self.spatial_range=None
-        self.cut.set(str((self.z if self.kind.get()=="Radial profile" else self.r)*(self.result[2].stride if self.result else 1)))
+        self.sync_cuts()
         self.draw_line()
+
+    def sync_cuts(self):
+        if not self.result:return
+        s=self.result[2]
+        axial_index=self.kind.get()=="Radial profile" or (self.kind.get()=="Time trace" and s.y is None)
+        self.cut.set(str((self.z if axial_index else self.r)*s.stride))
+        self.trace_z.set(str(self.z*s.stride))
+        self.clear_cut_job()
 
     def change_cut(self):
         self.cut_job=None
@@ -509,12 +540,17 @@ class Viewer:
         try:
             s=self.result[2]
             axis=s.x if self.kind.get()=="Radial profile" or (self.kind.get()=="Time trace" and s.y is None) else s.y
-            if axis is not None:
-                i=int(self.cut.get())
-                if not 0<=i<self.ds.shape[axis]:raise ValueError("Cut index is outside the dataset.")
+            def index(value,dim):
+                i=int(value.get())
+                if not 0<=i<self.ds.shape[dim]:raise ValueError("Cut index is outside the dataset.")
                 if i%s.stride:raise ValueError(f"Use a multiple of the displayed spatial stride ({s.stride}), or set stride 1 in Settings.")
-                if axis==s.x:self.z=i//s.stride
-                else:self.r=i//s.stride
+                return i//s.stride
+            if axis is not None:
+                primary=index(self.cut,axis)
+                if self.kind.get()=="Time trace" and s.y is not None:
+                    self.z=index(self.trace_z,s.x)
+                if axis==s.x:self.z=primary
+                else:self.r=primary
             self.trace_cache=None;self.draw_line()
         except ValueError as exc:self.status.set(str(exc))
 
@@ -559,6 +595,9 @@ class Viewer:
             ax.grid(color="#dfe5ef",lw=.65);ax.set_axisbelow(True)
             has_cut=s.y is not None or trace and s.t is not None
             self.cut_entry.configure(state="normal" if has_cut else "disabled")
+            if trace and s.y is not None:
+                self.z_controls.pack(side="left",before=self.cut_label)
+            else:self.z_controls.pack_forget()
             self.cut_label.configure(text="z index" if self.kind.get()=="Radial profile" or (trace and s.y is None) else "r index")
             if trace:
                 left,right=s.start,s.end

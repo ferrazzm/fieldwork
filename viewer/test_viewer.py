@@ -114,6 +114,34 @@ class Interface(unittest.TestCase):
             u.kind.set(mode);u.change_kind()
             np.testing.assert_array_equal(u.line_data()[1],expected)
 
+    def test_centered_contour_and_trace_controls(self):
+        u=self.ui
+        self.assertNotIn("/",[u.tree.item(n,"text") for n in u.tree.get_children("")])
+        self.root.geometry("1620x720");self.root.update()
+        self.select("field");u.map.canvas.draw()
+        axes=u.map.fig.axes
+        left=axes[0].get_tightbbox(u.map.canvas.get_renderer()).x0
+        right=axes[1].get_tightbbox(u.map.canvas.get_renderer()).x1
+        self.assertAlmostEqual((left+right)/2,u.map.fig.bbox.width/2,delta=.07*u.map.fig.bbox.width)
+        u.tabs.select(u.line);self.root.update();u.mode_buttons["Time trace"].invoke()
+        self.assertTrue(u.z_controls.winfo_manager())
+        u.trace_z.set("4");u.cut.set("2")
+        self.wait(lambda:(u.z,u.r)==(4,2))
+        np.testing.assert_array_equal(u.line_data()[1],self.data[4,2,:])
+
+    def test_counter_repeats_until_release(self):
+        u=self.ui;self.select("field")
+        box=u.time_controls[0]
+        minus=next(w for w in box.winfo_children() if isinstance(w,tk.Button) and w.cget("text")=="−")
+        minus.event_generate("<Enter>");minus.event_generate("<ButtonPress-1>",x=4,y=4)
+        self.wait(lambda:int(u.lo.get())<=8)
+        minus.event_generate("<ButtonRelease-1>",x=4,y=4)
+        value=u.lo.get()
+        self.root.after(220,lambda:self.root.setvar("repeat_done","1"))
+        self.root.wait_variable("repeat_done")
+        self.assertEqual(value,u.lo.get())
+        self.assertEqual(u.result[2].start,10)
+
     def test_profiles(self):
         u=self.ui;self.select("profile");u.lo.set("1");u.hi.set("5");u.compute()
         self.wait(lambda:u.result[2].end==5)

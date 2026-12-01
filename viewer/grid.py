@@ -32,11 +32,16 @@ def index_spinbox(parent, variable, on_step, width=6):
         variable.set(str((value+delta)%(box.maximum+1)))
         on_step()
         return "break"
-    minus=ttk.Button(box,text="−",style="Step.TButton",command=lambda:change(-1))
-    minus.pack(side="left",fill="y")
+    def step_button(text,delta):
+        button=tk.Button(box,text=text,command=lambda:change(delta),repeatdelay=340,
+                         repeatinterval=80,relief="flat",borderwidth=0,width=2,
+                         background="#e9edf9",foreground="#4144b5",activebackground="#dce2f5",
+                         font="TkDefaultFont",highlightthickness=0,padx=4,pady=2)
+        button.pack(side="left",fill="y")
+    step_button("−",-1)
     box.entry=ttk.Entry(box,textvariable=variable,width=width,justify="center")
     box.entry.pack(side="left",ipady=2)
-    ttk.Button(box,text="+",style="Step.TButton",command=lambda:change(1)).pack(side="left",fill="y")
+    step_button("+",1)
     def wheel(event):
         if box.instate(["disabled"]):return "break"
         number=getattr(event,"num",None)
