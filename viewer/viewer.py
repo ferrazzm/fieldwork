@@ -19,7 +19,7 @@ from matplotlib.colors import Normalize, LogNorm
 from matplotlib.figure import Figure
 from PIL import Image, ImageTk, ImageDraw
 
-from fields import Selection, axis_info, field, string
+from fields import Selection, axis_info, field, last_useful_step, string
 from grid import ArrayGrid, index_spinbox
 
 ASSETS=Path(__file__).resolve().parent
@@ -435,7 +435,7 @@ class Viewer:
         self.stride.set(str(max(1,math.ceil((math.prod(obj.shape[d] for d in (x,y) if d is not None)/240000)**(1/(2 if y is not None else 1))))))
         self.prepare_roles()
         self.tabs.select(self.map if y is not None else self.line)
-        self.compute()
+        self.compute(find_latest=y is not None and t is not None)
 
     def prepare_roles(self):
         x,y,t=self.roles
@@ -531,7 +531,7 @@ class Viewer:
             self.frame_label.set("");self.play_button.configure(text="Play movie");self.profile_play.configure(text="Play movie")
             if self.tabs.select()==str(self.map):self.draw_map()
 
-    def compute(self):
+    def compute(self,find_latest=False):
         if not self.roles:return
         x,y,t=self.roles
         try:
@@ -541,16 +541,17 @@ class Viewer:
             if s.stride<1:raise ValueError("Spatial stride must be positive.")
         except ValueError as exc:self.status.set(str(exc));return
         self.stop();self.reset_trace_window()
-        self.read_selection(s)
+        self.read_selection(s,find_latest)
 
-    def read_selection(self,s):
+    def read_selection(self,s,find_latest=False):
         if self.cancel:self.cancel.set()
         self.serial+=1;serial=self.serial
         evt=self.cancel=threading.Event();self.status.set("Reading field…")
         src,path=self.ds.file.filename,self.ds.name
         axes=list(self.axes);single_trace=self.trace_only()
         self.pending=None
-        def work():
+        if find_latest:self.status.set("Finding the last nonzero timestep…")
+        def work(s=s):
             last=-1
             def progress(p):
                 nonlocal last
@@ -560,6 +561,9 @@ class Viewer:
                 scalar_mean=None
                 with h5py.File(src,"r") as f:
                     obj=f[path]
+                    if find_latest:
+                        latest=last_useful_step(obj,s,evt.is_set)
+                        if latest is not None:s=replace(s,start=latest,end=latest)
                     if single_trace:
                         n=obj.shape[0]
                         display_step=max(1,math.ceil(n/150000))
@@ -580,7 +584,7 @@ class Viewer:
                     else:
                         a,coords=field(obj,s,axes,evt.is_set,progress)
                 if evt.is_set():raise InterruptedError
-                self.queue.put((serial,"result",((a,coords,s),scalar_mean)))
+                self.queue.put((serial,"result",((a,coords,s),scalar_mean,find_latest,find_latest and latest is None)))
             except InterruptedError:self.queue.put((serial,"error","Cancelled"))
             except Exception as exc:self.queue.put((serial,"error",str(exc)))
         threading.Thread(target=work,daemon=True).start()
@@ -607,12 +611,20 @@ class Viewer:
                 elif kind=="error":
                     self.stop();self.status.set(value)
                 else:
-                    self.result,self.scalar_mean=value
+                    self.result,self.scalar_mean,initial,empty=value
+                    if initial:
+                        chosen=self.result[2]
+                        final=self.ds.shape[chosen.t]-1
+                        if (self.lo.get(),self.hi.get())==(str(final),str(final)):
+                            self.lo.set(str(chosen.start));self.hi.set(str(chosen.end))
+                        if self.grid.time.get()==str(final):
+                            self.grid.time.set(str(chosen.end));self.grid.set_time()
                     self.status.set(self.summary())
                     s=self.result[2]
                     can_play=s.y is not None and s.t is not None and self.ds.shape[s.t]>1
                     self.play_button.configure(state="normal" if can_play else "disabled")
                     self.active_tab()
+                    if empty:self.status.set("No finite nonzero data in any timestep of this plane. Showing the final timestep.")
                     if self.movie_saved is not None:
                         first,last=self.movie_bounds
                         self.frame_label.set(f"t = {s.start}")

@@ -46,6 +46,41 @@ def coordinates(ds, axes, dim, indices):
     return ds.file[name][indices] if name else np.arange(indices.start, indices.stop, indices.step or 1)
 
 
+def last_useful_step(ds, selection, cancelled):
+    """Search the selected plane at full spatial resolution with bounded tile reads."""
+    s = selection
+    source = ds.fields(s.member) if s.member else ds
+    spatial = sorted((s.x, s.y))
+    rows, cols = (ds.shape[d] for d in spatial)
+    stop = ds.shape[s.t]
+    batch = 1
+    while stop:
+        start = max(0, stop - batch)
+        latest = None
+        key = list(s.fixed)
+        for row in range(0, rows, 64):
+            key[spatial[0]] = slice(row, row + 64)
+            for col in range(0, cols, 64):
+                if cancelled():
+                    raise InterruptedError
+                key[spatial[1]] = slice(col, col + 64)
+                key[s.t] = slice(start, stop)
+                values = source[tuple(key)]
+                time_axis = sum(d < s.t for d in spatial)
+                values = np.moveaxis(values, time_axis, 0)
+                hit = np.flatnonzero((np.isfinite(values) & (values != 0)).any(axis=(1, 2)))
+                if hit.size:
+                    candidate = start + int(hit[-1])
+                    if candidate == stop - 1:
+                        return candidate
+                    latest = candidate if latest is None else max(latest, candidate)
+        if latest is not None:
+            return latest
+        stop = start
+        batch = min(1024, 262144 // (min(rows, 64) * min(cols, 64)))
+    return None
+
+
 def field(ds, s, axes, cancelled=lambda: False, progress=lambda n: None):
     active = [d for d in (s.y, s.x, s.t) if d is not None]
     if len(set(active)) != len(active) or any(d < 0 or d >= ds.ndim for d in active):

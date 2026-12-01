@@ -170,9 +170,25 @@ class Interface(unittest.TestCase):
         u.tabs.select(u.line);self.root.update();u.mode_buttons["Time trace"].invoke()
         self.click(3);self.click(1)
         self.wait(lambda:u.selection_text.get()=="Indices 1–3 · Average = 6")
-        self.assertEqual(u.result[2].start,150000)
+        self.assertEqual(u.result[2].start,3)
         self.click(0);self.click(1)
         self.wait(lambda:u.selection_text.get()=="Indices 0–1 · Average = 2")
+
+    def test_trailing_empty_frames(self):
+        u=self.ui;u.file.close();u.file=None
+        with h5py.File(self.path,"a") as f:
+            a=f.create_dataset("crash",shape=(510,510,8),dtype="f8",chunks=(32,32,1))
+            a[1,3,4]=-1e-30
+            a[0,0,6]=np.nan
+            a[0,0,7]=np.inf
+            f.create_dataset("empty",shape=(2,2,5),dtype="f8")
+        u.open(self.path);self.root.update();self.select("crash")
+        self.assertGreater(u.result[2].stride,1)
+        self.assertEqual((u.lo.get(),u.hi.get(),u.grid.time.get()),("4","4","4"))
+        u.lo.set("5");u.hi.set("5");u.compute()
+        self.wait(lambda:u.result[2].start==5)
+        self.select("empty");self.assertEqual(u.result[2].end,4)
+        self.assertIn("No finite nonzero",u.status.get())
 
     def test_movie_frames_and_restore(self):
         u=self.ui;self.select("field")
