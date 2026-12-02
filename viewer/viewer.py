@@ -104,6 +104,8 @@ class Viewer:
         try:config=json.loads(self.config_file.read_text())
         except (OSError,ValueError):config={}
         if not isinstance(config,dict):config={}
+        self.group_axes=config.get("group_axes",{})
+        if not isinstance(self.group_axes,dict):self.group_axes={}
         palette=config.get("palette","jet")
         self.axis_names=config.get("axis_names",{})
         if not isinstance(self.axis_names,dict):self.axis_names={}
@@ -423,14 +425,20 @@ class Viewer:
             static=labels[1] in ("r","radial","radius","y")
             x,y,t=0,1 if static else None,None if static else 1
         else:x,y,t=0,None,None
+        face_history=obj.ndim==2 and obj.parent.name.rsplit("/",1)[-1].lower()=="efldm_data"
+        if obj.ndim==2:
+            if labels[0] in ("t","time","times","timestep"):x,y,t=1,None,0
+            elif face_history and labels[1] not in ("t","time","times","timestep"):x,y,t=1,None,0
+        saved=self.group_layout().get("roles")
+        if isinstance(saved,list) and len(saved)==3 and type(saved[0]) is int:
+            used=[d for d in saved if d is not None]
+            if all(type(d) is int and 0<=d<obj.ndim for d in used) and len(used)==len(set(used)):
+                x,y,t=saved
         self.roles=[x,y,t];self.fixed=[0]*obj.ndim
-        for d,label in ((x,"z"),(y,"r"),(t,"t")):
-            if d is not None and self.axes[d][0].startswith("dim "):
-                name=label if obj.ndim>1 else "index"
-                self.axes[d]=(name,*self.axes[d][1:])
+        self.axes=self.default_axis_labels(self.axes,self.roles)
         self.grid.reset(obj,self.display_axes())
         last=obj.shape[t]-1 if t is not None else 0
-        self.lo.set(str(last) if y is not None else "0")
+        self.lo.set(str(last) if y is not None or t==0 else "0")
         self.hi.set(str(last if obj.ndim>1 else obj.shape[0]-1));self.cut.set("0")
         self.stride.set(str(max(1,math.ceil((math.prod(obj.shape[d] for d in (x,y) if d is not None)/240000)**(1/(2 if y is not None else 1))))))
         self.prepare_roles()
@@ -454,6 +462,10 @@ class Viewer:
         if time and self.ds.ndim==1:kinds=["Time trace"]
         for name,button in self.mode_buttons.items():
             button.configure(state="normal" if name in kinds else "disabled")
+        if y is None:
+            self.mode_buttons["Axial profile"].configure(text="Profile")
+        else:
+            self.mode_buttons["Axial profile"].configure(text="Axial")
         self.kind.set(kinds[0])
         for w in self.time_controls[:2]:w.configure(to=n-1)
         self.grid.configure_time(t,int(self.hi.get()) if t is not None else 0)
@@ -643,8 +655,24 @@ class Viewer:
     def trace_only(self):
         return self.ds is not None and self.ds.ndim==1 and self.kind.get()=="Time trace"
 
+    def default_axis_labels(self,axes,roles):
+        axes=list(axes)
+        face_history=self.ds.ndim==2 and self.ds.parent.name.rsplit("/",1)[-1].lower()=="efldm_data"
+        for dim,label in zip(roles,("face" if face_history else "z","r","t")):
+            if dim is not None and axes[dim][0].startswith("dim "):
+                axes[dim]=(label if self.ds.ndim>1 else "index",*axes[dim][1:])
+        return axes
+
+    def group_layout(self):
+        group=self.group_axes.get(self.ds.parent.name,{})
+        layout=group.get(str(self.ds.ndim),{}) if isinstance(group,dict) else {}
+        return layout if isinstance(layout,dict) else {}
+
+    def saved_names(self):
+        return self.group_layout().get("names",self.axis_names.get(str(len(self.axes)),[]))
+
     def axis_name(self,d):
-        names=self.axis_names.get(str(len(self.axes)),[])
+        names=self.saved_names()
         if isinstance(names,list) and d<len(names) and isinstance(names[d],str) and names[d]:
             return names[d]
         return self.axes[d][0]
@@ -786,7 +814,7 @@ class Viewer:
         k=self.kind.get()
         if k=="Time trace":
             if self.trace_only():
-                return coords[0],a,math_label(self.axis_name(0) if self.axis_names.get("1") else "t","index")
+                return coords[0],a,math_label(self.axis_name(0) if any(self.saved_names()) else "t","index")
             key=list(s.fixed);key[s.x]=self.z*s.stride
             if s.y is not None:key[s.y]=self.r*s.stride
             cache=(tuple(key),s.t,s.member)
@@ -938,45 +966,52 @@ class Viewer:
         ttk.Label(p,text="Contour palette").grid(row=1,column=0,sticky="w")
         ttk.Combobox(p,textvariable=palette,values=PALETTES,state="readonly",width=18).grid(row=1,column=1,sticky="w")
         stride=tk.StringVar(value=self.stride.get())
-        choices=[];roles=[];coords=[];fixed=[];aliases=[]
+        role_labels=("Profile 1","Profile 2","Time","Slice")
+        roles=[];coords=[];fixed=[];aliases=[]
         row=2
         member=tk.StringVar(value=self.member)
         if self.roles:
-            ttk.Label(p,text="Spatial stride").grid(row=row,column=0,sticky="w")
+            ttk.Label(p,text="Plot every Nth point").grid(row=row,column=0,sticky="w")
             ttk.Entry(p,textvariable=stride,width=10).grid(row=row,column=1,sticky="w");row+=1
-            choices=["None"]+[f"{i+1} · {self.axis_name(i)}" for i in range(len(self.axes))]
-            for name,d in zip(("First spatial axis","Second spatial axis","Time axis"),self.roles):
-                var=tk.StringVar(value=choices[d+1] if d is not None else "None");roles.append(var)
-                ttk.Label(p,text=name).grid(row=row,column=0,sticky="w")
-                ttk.Combobox(p,textvariable=var,values=choices if len(roles)>1 else choices[1:],state="readonly",width=18).grid(row=row,column=1,sticky="w");row+=1
-            for col,text in enumerate(("Dimension","Coordinate dataset","Fixed index","Saved axis name")):
+            ttk.Label(p,text=f"Save axis roles and names for {self.ds.parent.name} · {self.ds.ndim}D datasets").grid(row=row,column=0,columnspan=5,sticky="w",pady=(10,0));row+=1
+            for col,text in enumerate(("File order","Coordinate dataset","Fixed index","Saved axis name","Use as")):
                 ttk.Label(p,text=text).grid(row=row,column=col,sticky="w",padx=2,pady=(10,3))
             row+=1
             for i,(name,path,unit) in enumerate(self.axes):
+                role=tk.StringVar(value=role_labels[self.roles.index(i)] if i in self.roles else "Slice")
+                roles.append(role)
+                ttk.Combobox(p,textvariable=role,values=role_labels,state="readonly",width=10).grid(row=row,column=4)
                 c,f=tk.StringVar(value=path),tk.StringVar(value=str(self.fixed[i]))
                 coords.append(c);fixed.append(f)
-                saved=self.axis_names.get(str(len(self.axes)),[])
+                saved=self.saved_names()
                 alias=tk.StringVar(value=saved[i] if isinstance(saved,list) and i<len(saved) else "")
                 aliases.append(alias)
                 ttk.Entry(p,textvariable=alias,width=14).grid(row=row,column=3,sticky="w")
-                ttk.Label(p,text=f"{i+1} · {name}").grid(row=row,column=0,sticky="w")
+                caption=("First axis","Second axis","Third axis","Fourth axis")[i] if i<4 else f"Axis {i+1}"
+                ttk.Label(p,text=caption).grid(row=row,column=0,sticky="w")
                 ttk.Entry(p,textvariable=c,width=24).grid(row=row,column=1,sticky="w")
                 ttk.Entry(p,textvariable=f,width=7).grid(row=row,column=2,sticky="w");row+=1
+            help_text=("Plot every Nth point: 1 shows every point, 2 every other point. All selected timesteps enter the mean.\n"
+                       "Coordinate dataset: optional HDF5 path to axis values, e.g. /mesh/z. Leave blank for indices.\n"
+                       "Fixed index: zero-based position along a Slice axis.")
+            ttk.Label(p,text=help_text,style="Muted.TLabel").grid(row=row,column=0,columnspan=5,sticky="w",pady=8);row+=1
             if self.member:
                 ttk.Label(p,text="Compound member").grid(row=row,column=0,sticky="w")
                 ttk.Combobox(p,textvariable=member,values=[n for n in self.ds.dtype.names if self.ds.dtype[n].kind in "fiucb"],state="readonly").grid(row=row,column=1);row+=1
         def save():
             try:
                 if roles:
-                    new=[choices.index(v.get())-1 if v.get()!="None" else None for v in roles]
-                    used=[d for d in new if d is not None]
-                    if len(used)!=len(set(used)):raise ValueError("Each axis must use a different dimension.")
+                    assignments=[v.get() for v in roles]
+                    if assignments.count("Profile 1")!=1 or any(assignments.count(v)>1 for v in ("Profile 2","Time")):
+                        raise ValueError("Choose one Profile 1 axis and at most one Profile 2 and one Time axis.")
+                    new=[assignments.index(v) if v in assignments else None for v in role_labels[:3]]
                     if int(stride.get())<1:raise ValueError("Use a positive stride.")
                     indices=[int(v.get()) for v in fixed]
                     if any(not 0<=v<n for v,n in zip(indices,self.ds.shape)):raise ValueError("Fixed index outside the dataset.")
+                    defaults=self.default_axis_labels(axis_info(self.ds),new)
                     axes=[]
                     for i,c in enumerate(coords):
-                        path=c.get().strip();label=self.axes[i][0];unit=""
+                        path=c.get().strip();label=defaults[i][0];unit=""
                         if path:
                             a=self.ds.file[path]
                             if not isinstance(a,h5py.Dataset) or a.shape!=(self.ds.shape[i],) or a.dtype.kind not in "iuf":
@@ -985,16 +1020,16 @@ class Viewer:
                         axes.append((label,path,unit))
                     recalc=(new!=self.roles or indices!=self.fixed or axes!=self.axes or stride.get()!=self.stride.get() or member.get()!=self.member)
                     names=[v.get().strip() for v in aliases]
-                    renamed=names!=self.axis_names.get(str(len(axes)),[""]*len(axes))
-                    self.axis_names[str(len(axes))]=names
+                    renamed=names!=self.saved_names()
+                    self.group_axes.setdefault(self.ds.parent.name,{})[str(len(axes))]={"roles":new,"names":names}
                     if renamed or recalc:
-                        self.grid.rename_axes([(self.axis_name(i),path,unit) for i,(_,path,unit) in enumerate(axes)])
+                        self.grid.rename_axes([(names[i] or label,path,unit) for i,(label,path,unit) in enumerate(axes)])
                     if renamed and not recalc and self.slice_dim is not None:
                         self.slice_label.configure(text=f"{self.axis_name(self.slice_dim)} slice index")
                     if recalc:
                         if new[2]!=self.roles[2]:
                             last=self.ds.shape[new[2]]-1 if new[2] is not None else 0
-                            self.lo.set(str(last if new[1] is not None else 0));self.hi.set(str(last))
+                            self.lo.set(str(last if new[1] is not None or new[2]==0 else 0));self.hi.set(str(last))
                         self.roles=new;self.axes=axes;self.fixed=indices;self.stride.set(stride.get());self.member=member.get()
                         self.invalidate();self.cut.set("0");self.prepare_roles()
                         if new[1] is None:self.tabs.select(self.line)
@@ -1002,7 +1037,7 @@ class Viewer:
                 self.palette.set(palette.get())
                 try:
                     self.config_file.parent.mkdir(parents=True,exist_ok=True)
-                    self.config_file.write_text(json.dumps({"palette":self.palette.get(),"axis_names":self.axis_names}))
+                    self.config_file.write_text(json.dumps({"palette":self.palette.get(),"axis_names":self.axis_names,"group_axes":self.group_axes}))
                 except OSError as exc:raise ValueError(f"Could not save display settings: {exc}") from exc
                 win.destroy()
                 if recalc:self.compute()

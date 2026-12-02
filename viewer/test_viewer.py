@@ -259,11 +259,40 @@ class Interface(unittest.TestCase):
                       and int(w.grid_info()["column"])==3),key=lambda w:int(w.grid_info()["row"]))
         names[1].insert(0,"radius")
         next(w for w in panel.winfo_children() if w.winfo_class()=="TButton").invoke()
-        self.assertEqual(json.loads(u.config_file.read_text())["axis_names"]["3"][1],"radius")
+        self.assertEqual(json.loads(u.config_file.read_text())["group_axes"]["/"]["3"]["names"][1],"radius")
         self.assertIn("radius",u.map.ax.get_xlabel())
         self.select("profile");self.select("field")
         self.assertIn("radius",u.grid.labels[1])
         self.assertIn("radius =",u.field_readout(1,1))
+
+    def test_time_first_group_profile(self):
+        u=self.ui;u.file.close();u.file=None
+        values=np.arange(21).reshape(3,7)
+        with h5py.File(self.path,"a") as f:
+            f["eFldM_data/E"]=values
+            f["other_data/E"]=values
+        u.open(self.path);self.root.update()
+        for group in ("eFldM_data","other_data"):
+            node=next(i for i,path in u.items.items() if path=="/"+group)
+            u.populate(node)
+        self.select("eFldM_data/E")
+        self.assertEqual(u.roles,[1,None,0])
+        np.testing.assert_array_equal(u.line_data()[1],values[-1])
+        u.lo.set("0");u.hi.set("1");u.compute()
+        self.wait(lambda:u.result[2].end==1)
+        np.testing.assert_array_equal(u.line_data()[1],values[:2].mean(0))
+        self.select("other_data/E");self.assertEqual(u.roles,[0,None,1])
+        u.settings()
+        dialog=next(w for w in self.root.winfo_children() if isinstance(w,tk.Toplevel))
+        panel=dialog.winfo_children()[0]
+        boxes=sorted((w for w in panel.winfo_children() if w.winfo_class()=="TCombobox"
+                      and int(w.grid_info()["column"])==4),key=lambda w:int(w.grid_info()["row"]))
+        boxes[0].set("Time");boxes[1].set("Profile 1")
+        next(w for w in panel.winfo_children() if w.winfo_class()=="TButton").invoke()
+        self.wait(lambda:u.result is not None)
+        self.select("profile");self.assertEqual(u.roles,[0,None,1])
+        self.select("other_data/E");self.assertEqual(u.roles,[1,None,0])
+        np.testing.assert_array_equal(u.line_data()[1],values[-1])
 
     def test_table_opens_at_display_origin(self):
         u=self.ui;self.select("field");g=u.grid
