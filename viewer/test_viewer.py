@@ -56,7 +56,7 @@ class Interface(unittest.TestCase):
         self.assertIsNotNone(u.map.ax)
         self.assertEqual(len(u.map.fig.axes),2)
         u.tabs.select(u.line);self.root.update()
-        np.testing.assert_allclose(u.line_data()[1],expected[0])
+        np.testing.assert_allclose(u.line_data()[1],expected[:,0])
         u.kind.set("Time trace");u.change_kind()
         np.testing.assert_array_equal(u.line_data()[1],self.data[0,0,:])
         self.click(8);self.click(3)
@@ -110,7 +110,7 @@ class Interface(unittest.TestCase):
             px,py=u.map.ax.transData.transform((col,row)).astype(int)
             self.assertEqual(bool(np.all(pixels[-1-py,px,:3]==255)),white)
         u.click_map(SimpleNamespace(inaxes=u.map.ax,button=1,xdata=22,ydata=67))
-        for mode,expected in [("Axial profile",values[:,22,-1]),("Radial profile",values[67,:,-1]),
+        for mode,expected in [("Axial profile",values[67,:,-1]),("Radial profile",values[:,22,-1]),
                               ("Time trace",values[67,22,:])]:
             u.kind.set(mode);u.change_kind()
             np.testing.assert_array_equal(u.line_data()[1],expected)
@@ -357,6 +357,6 @@ class Interface(unittest.TestCase):
         self.assertEqual(u.lo.get(),"0")
         u.tabs.select(u.line);self.root.update()
         u.mode_buttons["Axial profile"].invoke()
-        u.cut.set("3");self.wait(lambda:u.r==3)
-        np.testing.assert_allclose(u.line_data()[1],self.data[:,3,0])
+        u.cut.set("3");self.wait(lambda:u.z==3)
+        np.testing.assert_allclose(u.line_data()[1],self.data[3,:,0])
         self.select("signal");self.assertEqual("Indices 0–10 · Average = 60",u.selection_text.get())

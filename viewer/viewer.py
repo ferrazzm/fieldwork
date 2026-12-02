@@ -658,7 +658,8 @@ class Viewer:
     def default_axis_labels(self,axes,roles):
         axes=list(axes)
         face_history=self.ds.ndim==2 and self.ds.parent.name.rsplit("/",1)[-1].lower()=="efldm_data"
-        for dim,label in zip(roles,("face" if face_history else "z","r","t")):
+        labels=("r","z","t") if roles[1] is not None else ("face" if face_history else "z","r","t")
+        for dim,label in zip(roles,labels):
             if dim is not None and axes[dim][0].startswith("dim "):
                 axes[dim]=(label if self.ds.ndim>1 else "index",*axes[dim][1:])
         return axes
@@ -778,11 +779,17 @@ class Viewer:
         self.sync_cuts()
         self.draw_line()
 
+    def cut_dimension(self,s):
+        if self.kind.get()=="Time trace":
+            return s.y if s.y is not None else s.x
+        if s.y is None:return None
+        return s.x if self.kind.get()=="Axial profile" else s.y
+
     def sync_cuts(self):
         if not self.result:return
         s=self.result[2]
-        axial_index=self.kind.get()=="Radial profile" or (self.kind.get()=="Time trace" and s.y is None)
-        self.cut.set(str((self.z if axial_index else self.r)*s.stride))
+        fixed_row=self.cut_dimension(s)==s.x
+        self.cut.set(str((self.z if fixed_row else self.r)*s.stride))
         self.trace_z.set(str(self.z*s.stride))
         self.clear_cut_job()
 
@@ -794,7 +801,7 @@ class Viewer:
         if not self.result:return
         try:
             s=self.result[2]
-            axis=s.x if self.kind.get()=="Radial profile" or (self.kind.get()=="Time trace" and s.y is None) else s.y
+            axis=self.cut_dimension(s)
             def index(value,dim):
                 i=int(value.get())
                 if not 0<=i<self.ds.shape[dim]:raise ValueError("Cut index is outside the dataset.")
@@ -826,7 +833,7 @@ class Viewer:
                 self.trace_cache=(cache,np.arange(0,n,step),np.abs(vals) if np.iscomplexobj(vals) else vals)
             return *self.trace_cache[1:], math_label(self.axis_name(s.t),"index")
         if a.ndim==1:return coords[0],a,self.axis_label(s.x)
-        if k=="Radial profile":return coords[0],a[:,self.z],self.axis_label(s.y)
+        if k=="Axial profile":return coords[0],a[:,self.z],self.axis_label(s.y)
         return coords[1],a[self.r,:],self.axis_label(s.x)
 
     def selected_trace_mean(self,first,last,samples):
@@ -890,7 +897,7 @@ class Viewer:
             ax.set(xlabel=label,ylabel=self.value_label(self.line_log.get()))
             ax.grid(color="#dfe5ef",lw=.65);ax.set_axisbelow(True)
             has_cut=s.y is not None or trace and s.t is not None
-            dim=s.x if self.kind.get()=="Radial profile" or (trace and s.y is None) else s.y
+            dim=self.cut_dimension(s)
             self.cut_entry.configure(state="normal" if has_cut else "disabled",
                                      to=self.ds.shape[dim]-1 if dim is not None else 0,increment=s.stride)
             self.z_step.configure(to=self.ds.shape[s.x]-1,increment=s.stride)
@@ -1067,7 +1074,9 @@ class Viewer:
         if dest:
             try:
                 x,y,label=self.line_data()
-                meta=self.provenance();meta.update(profile=self.kind.get(),z_index=self.z*self.result[2].stride,r_index=self.r*self.result[2].stride)
+                s=self.result[2]
+                axial,radial=(self.r,self.z) if s.y is not None else (self.z,self.r)
+                meta=self.provenance();meta.update(profile=self.kind.get(),z_index=axial*s.stride,r_index=radial*s.stride)
                 if self.kind.get()=="Time trace":meta["trace_window"]=self.trace_window or (self.result[2].start,self.result[2].end)
                 with open(dest,"w",newline="",encoding="utf-8") as f:
                     f.write("# "+json.dumps(meta)+"\n")
