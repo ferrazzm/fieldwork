@@ -287,7 +287,7 @@ class Interface(unittest.TestCase):
         panel=dialog.winfo_children()[0]
         boxes=sorted((w for w in panel.winfo_children() if w.winfo_class()=="TCombobox"
                       and int(w.grid_info()["column"])==4),key=lambda w:int(w.grid_info()["row"]))
-        boxes[0].set("Time");boxes[1].set("Profile 1")
+        boxes[0].set("Time");boxes[1].set("Coordinate 1")
         next(w for w in panel.winfo_children() if w.winfo_class()=="TButton").invoke()
         self.wait(lambda:u.result is not None)
         self.select("profile");self.assertEqual(u.roles,[0,None,1])

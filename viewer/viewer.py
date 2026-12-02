@@ -805,7 +805,7 @@ class Viewer:
             def index(value,dim):
                 i=int(value.get())
                 if not 0<=i<self.ds.shape[dim]:raise ValueError("Cut index is outside the dataset.")
-                if i%s.stride:raise ValueError(f"Use a multiple of the displayed spatial stride ({s.stride}), or set stride 1 in Settings.")
+                if i%s.stride:raise ValueError(f"Use a multiple of the displayed spatial stride ({s.stride}).")
                 return i//s.stride
             if axis is not None:
                 primary=index(self.cut,axis)
@@ -972,22 +972,20 @@ class Viewer:
         palette=tk.StringVar(value=self.palette.get())
         ttk.Label(p,text="Contour palette").grid(row=1,column=0,sticky="w")
         ttk.Combobox(p,textvariable=palette,values=PALETTES,state="readonly",width=18).grid(row=1,column=1,sticky="w")
-        stride=tk.StringVar(value=self.stride.get())
-        role_labels=("Profile 1","Profile 2","Time","Slice")
+        role_labels=("Coordinate 1","Coordinate 2","Time")
+        role_choices=("Coordinate 1","Coordinate 2","Coordinate 3","Time")
         roles=[];coords=[];fixed=[];aliases=[]
         row=2
         member=tk.StringVar(value=self.member)
         if self.roles:
-            ttk.Label(p,text="Plot every Nth point").grid(row=row,column=0,sticky="w")
-            ttk.Entry(p,textvariable=stride,width=10).grid(row=row,column=1,sticky="w");row+=1
-            ttk.Label(p,text=f"Save axis roles and names for {self.ds.parent.name} · {self.ds.ndim}D datasets").grid(row=row,column=0,columnspan=5,sticky="w",pady=(10,0));row+=1
+            ttk.Label(p,text=f"{self.ds.parent.name} · {self.ds.ndim}D datasets").grid(row=row,column=0,columnspan=5,sticky="w",pady=(10,0));row+=1
             for col,text in enumerate(("File order","Coordinate dataset","Fixed index","Saved axis name","Use as")):
                 ttk.Label(p,text=text).grid(row=row,column=col,sticky="w",padx=2,pady=(10,3))
             row+=1
             for i,(name,path,unit) in enumerate(self.axes):
-                role=tk.StringVar(value=role_labels[self.roles.index(i)] if i in self.roles else "Slice")
+                role=tk.StringVar(value=role_labels[self.roles.index(i)] if i in self.roles else "Coordinate 3")
                 roles.append(role)
-                ttk.Combobox(p,textvariable=role,values=role_labels,state="readonly",width=10).grid(row=row,column=4)
+                ttk.Combobox(p,textvariable=role,values=role_choices,state="readonly",width=14).grid(row=row,column=4)
                 c,f=tk.StringVar(value=path),tk.StringVar(value=str(self.fixed[i]))
                 coords.append(c);fixed.append(f)
                 saved=self.saved_names()
@@ -998,10 +996,6 @@ class Viewer:
                 ttk.Label(p,text=caption).grid(row=row,column=0,sticky="w")
                 ttk.Entry(p,textvariable=c,width=24).grid(row=row,column=1,sticky="w")
                 ttk.Entry(p,textvariable=f,width=7).grid(row=row,column=2,sticky="w");row+=1
-            help_text=("Plot every Nth point: 1 shows every point, 2 every other point. All selected timesteps enter the mean.\n"
-                       "Coordinate dataset: optional HDF5 path to axis values, e.g. /mesh/z. Leave blank for indices.\n"
-                       "Fixed index: zero-based position along a Slice axis.")
-            ttk.Label(p,text=help_text,style="Muted.TLabel").grid(row=row,column=0,columnspan=5,sticky="w",pady=8);row+=1
             if self.member:
                 ttk.Label(p,text="Compound member").grid(row=row,column=0,sticky="w")
                 ttk.Combobox(p,textvariable=member,values=[n for n in self.ds.dtype.names if self.ds.dtype[n].kind in "fiucb"],state="readonly").grid(row=row,column=1);row+=1
@@ -1009,10 +1003,9 @@ class Viewer:
             try:
                 if roles:
                     assignments=[v.get() for v in roles]
-                    if assignments.count("Profile 1")!=1 or any(assignments.count(v)>1 for v in ("Profile 2","Time")):
-                        raise ValueError("Choose one Profile 1 axis and at most one Profile 2 and one Time axis.")
-                    new=[assignments.index(v) if v in assignments else None for v in role_labels[:3]]
-                    if int(stride.get())<1:raise ValueError("Use a positive stride.")
+                    if assignments.count("Coordinate 1")!=1 or any(assignments.count(v)>1 for v in ("Coordinate 2","Time")):
+                        raise ValueError("Choose one Coordinate 1 axis and at most one Coordinate 2 and one Time axis.")
+                    new=[assignments.index(v) if v in assignments else None for v in role_labels]
                     indices=[int(v.get()) for v in fixed]
                     if any(not 0<=v<n for v,n in zip(indices,self.ds.shape)):raise ValueError("Fixed index outside the dataset.")
                     defaults=self.default_axis_labels(axis_info(self.ds),new)
@@ -1025,7 +1018,7 @@ class Viewer:
                                 raise ValueError(f"Dimension {i} requires a numeric coordinate vector of length {self.ds.shape[i]}.")
                             path=a.name;label=path.rsplit("/",1)[-1];unit=string(a.attrs.get("units",""))
                         axes.append((label,path,unit))
-                    recalc=(new!=self.roles or indices!=self.fixed or axes!=self.axes or stride.get()!=self.stride.get() or member.get()!=self.member)
+                    recalc=(new!=self.roles or indices!=self.fixed or axes!=self.axes or member.get()!=self.member)
                     names=[v.get().strip() for v in aliases]
                     renamed=names!=self.saved_names()
                     self.group_axes.setdefault(self.ds.parent.name,{})[str(len(axes))]={"roles":new,"names":names}
@@ -1037,7 +1030,7 @@ class Viewer:
                         if new[2]!=self.roles[2]:
                             last=self.ds.shape[new[2]]-1 if new[2] is not None else 0
                             self.lo.set(str(last if new[1] is not None or new[2]==0 else 0));self.hi.set(str(last))
-                        self.roles=new;self.axes=axes;self.fixed=indices;self.stride.set(stride.get());self.member=member.get()
+                        self.roles=new;self.axes=axes;self.fixed=indices;self.member=member.get()
                         self.invalidate();self.cut.set("0");self.prepare_roles()
                         if new[1] is None:self.tabs.select(self.line)
                 else:recalc=False
