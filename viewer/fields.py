@@ -68,8 +68,13 @@ def movie_limits(ds, selection, bounds, dimensions, fixed, contour, cancelled):
     values=np.concatenate(samples)
     def limits(a):
         if not a.size:return None
-        low,high=np.percentile(a,[5,95])
+        low,high=np.percentile(a,[1,99])
         if low==high:
+            # Sparse face profiles can put both quantiles on the same baseline.
+            differing=a[a!=low]
+            if differing.size:
+                below,above=np.percentile(differing,[1,99])
+                return min(low,below),max(high,above)
             pad=abs(low)*.01 or 1.
             return low-pad,high+pad
         return low,high

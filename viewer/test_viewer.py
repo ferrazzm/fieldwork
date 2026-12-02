@@ -254,9 +254,9 @@ class Interface(unittest.TestCase):
         u=self.ui;self.select("field")
         position=(u.play_button.winfo_rootx(),u.play_button.winfo_rooty())
         u.lo.set("2");u.hi.set("4");u.play_button.invoke()
-        limits=np.percentile(self.data[:,:,2:5],[5,95])
+        limits=np.percentile(self.data[:,:,2:5],[1,99])
         for frame in (2,3):
-            self.wait(lambda:u.frame_label.get()==f"t = {frame}")
+            self.wait(lambda:u.frame_label.get()==f"t = {frame}" and u.movie_scales[0] is not None)
             norm=u.map.ax.collections[0].norm
             np.testing.assert_allclose([norm.vmin,norm.vmax],limits)
         u.play_button.invoke()
@@ -264,8 +264,8 @@ class Interface(unittest.TestCase):
         self.assertEqual((u.profile_play.winfo_rootx(),u.profile_play.winfo_rooty()),position)
         u.profile_play.invoke()
         for frame in (2,3):
-            self.wait(lambda:u.frame_label.get()==f"t = {frame}")
-            np.testing.assert_allclose(u.line.ax.get_ylim(),np.percentile(self.data[0,:,2:5],[5,95]))
+            self.wait(lambda:u.frame_label.get()==f"t = {frame}" and u.movie_scales[0] is not None)
+            np.testing.assert_allclose(u.line.ax.get_ylim(),np.percentile(self.data[0,:,2:5],[1,99]))
         u.profile_play.invoke()
 
     def test_movie_face_cuts_and_trace(self):
@@ -333,6 +333,36 @@ class Interface(unittest.TestCase):
         self.select("profile");self.assertEqual(u.roles,[0,None,1])
         self.select("other_data/E");self.assertEqual(u.roles,[1,None,0])
         np.testing.assert_array_equal(u.line_data()[1],values[-1])
+
+    def test_nested_face_movie_starts_while_scale_pending(self):
+        from unittest.mock import patch
+        import threading
+        import viewer
+        u=self.ui;u.file.close();u.file=None
+        values=np.zeros((4,256))
+        values[:,17]=[10,20,30,40]
+        with h5py.File(self.path,"a") as f:
+            f.create_dataset("efldM/wall/J",data=values,chunks=(1,256))
+        u.open(self.path);self.root.update()
+        for path in ("/efldM","/efldM/wall"):
+            u.populate(next(i for i,name in u.items.items() if name==path))
+        self.select("efldM/wall/J")
+        self.assertEqual(u.roles,[1,None,0])
+        self.assertFalse(u.profile_play.instate(["disabled"]))
+        gate=threading.Event()
+        original=viewer.movie_limits
+        def delayed(*args):
+            gate.wait(5)
+            return original(*args)
+        with patch.object(viewer,"movie_limits",delayed):
+            try:
+                u.profile_play.invoke()
+                self.wait(lambda:u.frame_label.get()=="t = 1")
+                np.testing.assert_array_equal(u.line.ax.lines[0].get_ydata(),values[1])
+            finally:gate.set()
+            self.wait(lambda:u.movie_scales[0] is not None)
+            self.assertGreater(u.movie_scales[0][1],30)
+            u.profile_play.invoke()
 
     def test_table_opens_at_display_origin(self):
         u=self.ui;self.select("field");g=u.grid

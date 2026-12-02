@@ -34,6 +34,11 @@ mpl.rcParams.update({"mathtext.fontset":"cm","axes.formatter.use_mathtext":True,
                      "figure.facecolor":"white","savefig.bbox":"tight"})
 
 
+def is_face_history(ds):
+    return ds.ndim==2 and any(part.casefold() in ("efldm","efldm_data")
+                              for part in ds.parent.name.split("/"))
+
+
 def math_label(name,unit="",magnitude=False):
     # Keep HDF5 names literal inside math text; handle conventional subscripts separately.
     symbols={"z":"z","r":"r","t":"t","time":"t","n_e":r"n_{e}","T_e":r"T_{e}","J_z":r"J_{z}"}
@@ -433,10 +438,9 @@ class Viewer:
             static=labels[1] in ("r","radial","radius","y")
             x,y,t=0,1 if static else None,None if static else 1
         else:x,y,t=0,None,None
-        face_history=obj.ndim==2 and obj.parent.name.rsplit("/",1)[-1].lower()=="efldm_data"
+        face_history=is_face_history(obj)
         if obj.ndim==2:
-            if labels[0] in ("t","time","times","timestep"):x,y,t=1,None,0
-            elif face_history and labels[1] not in ("t","time","times","timestep"):x,y,t=1,None,0
+            if face_history or labels[0] in ("t","time","times","timestep"):x,y,t=1,None,0
         saved=self.group_layout().get("roles")
         if isinstance(saved,list) and len(saved)==3 and type(saved[0]) is int:
             used=[d for d in saved if d is not None]
@@ -535,6 +539,7 @@ class Viewer:
             self.status.set(f"Use 0 ≤ first ≤ last ≤ {n-1}.");return
         self.movie_bounds=(first,last) if first!=last else (0,n-1)
         self.movie_saved=self.result
+        self.movie_scale_cancel=None
         self.movie_scales=(None,None)
         self.trace_marker=None
         self.play_button.configure(text="Stop movie");self.profile_play.configure(text="Stop movie")
@@ -549,16 +554,15 @@ class Viewer:
         src,path=self.ds.file.filename,self.ds.name
         bounds=self.movie_bounds
         if self.cancel:self.cancel.set()
-        self.serial+=1;serial=self.serial
-        evt=self.cancel=threading.Event()
-        self.status.set("Estimating movie scale…")
+        evt=self.movie_scale_cancel=threading.Event()
         def prepare():
             try:
                 with h5py.File(src,"r") as f:
                     scales=movie_limits(f[path],s,bounds,dimensions,fixed,contour,evt.is_set)
-                if not evt.is_set():self.queue.put((serial,"movie_scale",scales))
+                if not evt.is_set():self.queue.put((evt,"movie_scale",scales))
             except InterruptedError:pass
-            except Exception as exc:self.queue.put((serial,"error",str(exc)))
+            except Exception as exc:self.queue.put((evt,"scale_error",str(exc)))
+        self.read_frame(bounds[0])
         threading.Thread(target=prepare,daemon=True).start()
 
     def read_frame(self,index):
@@ -582,6 +586,8 @@ class Viewer:
     def stop(self):
         if self.cancel:self.cancel.set()
         if self.movie_saved is not None:
+            if self.movie_scale_cancel:self.movie_scale_cancel.set()
+            self.movie_scale_cancel=None
             if self.movie_job is not None:self.root.after_cancel(self.movie_job)
             self.serial+=1
             self.result=self.movie_saved;self.movie_saved=self.movie_job=None
@@ -663,10 +669,15 @@ class Viewer:
                         self.mean_value=value
                         if self.result and self.tabs.select()==str(self.line):self.draw_line()
                     continue
+                if kind in ("movie_scale","scale_error"):
+                    if self.movie_saved is not None and serial is self.movie_scale_cancel:
+                        if kind=="movie_scale":
+                            self.movie_scales=value
+                            if self.frame_label.get():self.active_tab()
+                        else:self.status.set("Movie scale unavailable: "+value)
+                    continue
                 if serial!=self.serial:continue
                 if kind=="progress":self.status.set(f"Reading field   {value}%")
-                elif kind=="movie_scale":
-                    self.movie_scales=value;self.read_frame(self.movie_bounds[0])
                 elif kind=="error":
                     self.stop();self.status.set(value)
                 else:
@@ -694,7 +705,7 @@ class Viewer:
 
     def summary(self):
         _,_,s=self.result
-        if self.movie_saved is not None:return f"Movie · timestep {s.start}"+(" · 5th–95th percentile scale" if self.movie_tab==str(self.map) else "")
+        if self.movie_saved is not None:return f"Movie · timestep {s.start}"+(" · 1st–99th percentile scale" if self.movie_tab==str(self.map) else "")
         msg=f"Time mean · indices {s.start}–{s.end} inclusive · {s.end-s.start+1} sample{'s' if s.start!=s.end else ''}" if s.t is not None or self.trace_only() else "Static field"
         if s.stride>1:msg+=f"    ·    spatial stride {s.stride}"
         return msg
@@ -704,7 +715,7 @@ class Viewer:
 
     def default_axis_labels(self,axes,roles):
         axes=list(axes)
-        face_history=self.ds.ndim==2 and self.ds.parent.name.rsplit("/",1)[-1].lower()=="efldm_data"
+        face_history=is_face_history(self.ds)
         labels=("r","z","t") if roles[1] is not None else ("face" if face_history else "z","r","t")
         for dim,label in zip(roles,labels):
             if dim is not None and axes[dim][0].startswith("dim "):
