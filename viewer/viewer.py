@@ -19,7 +19,7 @@ from matplotlib.colors import Normalize, LogNorm
 from matplotlib.figure import Figure
 from PIL import Image, ImageTk, ImageDraw
 
-from fields import Selection, axis_info, field, last_useful_step, string
+from fields import Selection, axis_info, field, last_useful_step, movie_limits, string
 from grid import ArrayGrid, index_spinbox
 
 ASSETS=Path(__file__).resolve().parent
@@ -199,27 +199,36 @@ class Viewer:
         self.grid=ArrayGrid(self.tabs,self.status.set)
         for panel,name in ((self.map,"Contour"),(self.line,"Profile"),(self.grid,"Array table")):
             self.tabs.add(panel,text=name)
-        c=self.map.controls
+        self.frame_label=tk.StringVar()
+        def movie_toolbar(panel,export_label,export):
+            row=panel.controls
+            leading=ttk.Frame(row);leading.grid(row=0,column=0,sticky="w")
+            play=ttk.Button(row,text="Play movie",command=self.toggle_movie,state="disabled")
+            play.grid(row=0,column=1,padx=10)
+            ttk.Label(row,textvariable=self.frame_label,style="Muted.TLabel").grid(row=0,column=2,sticky="w")
+            row.columnconfigure(2,weight=1)
+            ttk.Button(row,text=export_label,command=export).grid(row=0,column=3,sticky="e")
+            return leading,play
+
+        c,self.play_button=movie_toolbar(self.map,"Export field…",self.export_field)
         ttk.Checkbutton(c,text="Log contour",variable=self.log,command=self.draw_map).pack(side="left")
         ttk.Label(c,text="Contour lines").pack(side="left",padx=(15,4))
         w=index_spinbox(c,self.lines,self.draw_map,width=4);w.configure(to=100);w.pack(side="left")
         w.bind("<Return>",lambda e:self.draw_map())
-        ttk.Button(c,text="Export field…",command=self.export_field).pack(side="right")
-        self.play_button=ttk.Button(c,text="Play movie",command=self.toggle_movie,state="disabled")
-        self.play_button.pack(side="left",padx=10)
-        self.frame_label=tk.StringVar()
-        ttk.Label(c,textvariable=self.frame_label,style="Muted.TLabel").pack(side="left")
-        c=self.line.controls
-        playback=ttk.Frame(self.line)
-        playback.pack(before=self.line.toolbar,side="bottom",fill="x")
-        self.profile_play=ttk.Button(playback,text="Play movie",command=self.toggle_movie,state="disabled")
-        self.profile_play.pack(side="left")
-        ttk.Label(playback,textvariable=self.frame_label).pack(side="left",padx=8)
+        modes,self.profile_play=movie_toolbar(self.line,"Export CSV…",self.export_line)
         self.mode_buttons={}
         for name,caption in (("Axial profile","Axial"),("Radial profile","Radial"),("Time trace","Time trace")):
-            button=ttk.Radiobutton(c,text=caption,value=name,variable=self.kind,command=self.change_kind,style="Mode.TRadiobutton")
+            button=ttk.Radiobutton(modes,text=caption,value=name,variable=self.kind,command=self.change_kind,style="Mode.TRadiobutton")
             button.pack(side="left",padx=1)
             self.mode_buttons[name]=button
+        root.update_idletasks()
+        leading_width=max(c.winfo_reqwidth(),modes.winfo_reqwidth())
+        header_height=max(c.winfo_reqheight(),modes.winfo_reqheight(),self.play_button.winfo_reqheight())
+        for panel in (self.map,self.line):
+            panel.controls.columnconfigure(0,minsize=leading_width)
+            panel.controls.rowconfigure(0,minsize=header_height)
+        c=ttk.Frame(self.line.controls)
+        c.grid(row=1,column=0,columnspan=4,sticky="w",pady=(4,0))
         self.cut_label=ttk.Label(c,text="Cut index");self.cut_label.pack(side="left",padx=(10,3))
         self.cut_entry=index_spinbox(c,self.cut,self.apply_cut,width=4)
         self.cut_entry.pack(side="left")
@@ -233,7 +242,6 @@ class Viewer:
         self.cut.trace_add("write",self.queue_cut)
         ttk.Checkbutton(c,text="Log X",variable=self.x_log,command=self.draw_line).pack(side="left",padx=(8,0))
         ttk.Checkbutton(c,text="Log Y",variable=self.line_log,command=self.draw_line).pack(side="left",padx=8)
-        ttk.Button(c,text="Export CSV…",command=self.export_line).pack(side="right")
         ttk.Label(self.line,textvariable=self.selection_text,style="Muted.TLabel").pack(side="bottom",before=self.line.toolbar,fill="x",pady=3)
         self.map.canvas.mpl_connect("button_press_event",self.click_map)
         self.line.canvas.mpl_connect("button_press_event",self.click_line)
@@ -527,10 +535,31 @@ class Viewer:
             self.status.set(f"Use 0 ≤ first ≤ last ≤ {n-1}.");return
         self.movie_bounds=(first,last) if first!=last else (0,n-1)
         self.movie_saved=self.result
-        self.movie_ylim=None
+        self.movie_scales=(None,None)
         self.trace_marker=None
         self.play_button.configure(text="Stop movie");self.profile_play.configure(text="Stop movie")
-        self.read_frame(self.movie_bounds[0])
+        if trace:
+            self.read_frame(self.movie_bounds[0])
+            return
+        contour=self.movie_tab==str(self.map)
+        dimensions=[s.x,s.y] if contour else [s.y if s.y is not None and self.kind.get()=="Axial profile" else s.x]
+        fixed=list(s.fixed)
+        fixed[s.x]=self.z*s.stride
+        if s.y is not None:fixed[s.y]=self.r*s.stride
+        src,path=self.ds.file.filename,self.ds.name
+        bounds=self.movie_bounds
+        if self.cancel:self.cancel.set()
+        self.serial+=1;serial=self.serial
+        evt=self.cancel=threading.Event()
+        self.status.set("Estimating movie scale…")
+        def prepare():
+            try:
+                with h5py.File(src,"r") as f:
+                    scales=movie_limits(f[path],s,bounds,dimensions,fixed,contour,evt.is_set)
+                if not evt.is_set():self.queue.put((serial,"movie_scale",scales))
+            except InterruptedError:pass
+            except Exception as exc:self.queue.put((serial,"error",str(exc)))
+        threading.Thread(target=prepare,daemon=True).start()
 
     def read_frame(self,index):
         self.movie_job=None
@@ -636,6 +665,8 @@ class Viewer:
                     continue
                 if serial!=self.serial:continue
                 if kind=="progress":self.status.set(f"Reading field   {value}%")
+                elif kind=="movie_scale":
+                    self.movie_scales=value;self.read_frame(self.movie_bounds[0])
                 elif kind=="error":
                     self.stop();self.status.set(value)
                 else:
@@ -663,7 +694,7 @@ class Viewer:
 
     def summary(self):
         _,_,s=self.result
-        if self.movie_saved is not None:return f"Movie · timestep {s.start}"+(" · color scale per frame" if self.movie_tab==str(self.map) else "")
+        if self.movie_saved is not None:return f"Movie · timestep {s.start}"+(" · 5th–95th percentile scale" if self.movie_tab==str(self.map) else "")
         msg=f"Time mean · indices {s.start}–{s.end} inclusive · {s.end-s.start+1} sample{'s' if s.start!=s.end else ''}" if s.t is not None or self.trace_only() else "Static field"
         if s.stride>1:msg+=f"    ·    spatial stride {s.stride}"
         return msg
@@ -734,6 +765,8 @@ class Viewer:
                 return
             if not ok.any():raise ValueError("No positive finite values for a log contour." if self.log.get() else "No finite values in this selection.")
             low,high=float(a[ok].min()),float(a[ok].max())
+            if self.movie_saved is not None and self.movie_tab==str(self.map):
+                low,high=self.movie_scales[int(self.log.get())] or (low,high)
             if low==high:
                 delta=abs(low)*.01 or 1.;low-=delta;high+=delta
             norm=LogNorm(low,high) if self.log.get() else Normalize(low,high)
@@ -742,7 +775,7 @@ class Viewer:
             cmap=mpl.colormaps[self.palette.get()].with_extremes(bad="white")
             p.reset();ax=p.ax=p.fig.add_subplot()
             if min(a.shape)>1:
-                artist=ax.contourf(r,z,arr,levels=levels,cmap=cmap,norm=norm)
+                artist=ax.contourf(r,z,arr,levels=levels,cmap=cmap,norm=norm,extend="both" if self.movie_saved is not None else "neither")
                 if count and np.ptp(a[ok])>0:ax.contour(r,z,arr,levels=norm.inverse(np.linspace(0,1,count+2)[1:-1]),colors=INK,linewidths=.55,alpha=.75)
             else:artist=ax.pcolormesh(r,z,arr,cmap=cmap,norm=norm,shading="nearest")
             ticks=norm.inverse(np.linspace(0,1,6))
@@ -911,13 +944,8 @@ class Viewer:
                 ax.set_yscale("log")
             ax.plot(x,np.ma.array(display_y,mask=~ok),color=ACCENT,lw=1.6)
             if self.movie_saved is not None and not trace and ok.any():
-                # Keep previous frames in view so changes in amplitude stay visible.
-                low,high=ax.get_ylim()
-                scale=ax.get_yscale()
-                if self.movie_ylim is not None and self.movie_ylim[0]==scale:
-                    low=min(low,self.movie_ylim[1]);high=max(high,self.movie_ylim[2])
-                self.movie_ylim=(scale,low,high)
-                ax.set_ylim(low,high)
+                limits=self.movie_scales[int(self.line_log.get())]
+                if limits is not None:ax.set_ylim(*limits)
             ax.set(xlabel=label,ylabel=self.value_label(self.line_log.get()))
             ax.grid(color="#dfe5ef",lw=.65);ax.set_axisbelow(True)
             has_cut=s.y is not None or trace and s.t is not None

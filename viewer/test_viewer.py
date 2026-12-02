@@ -250,6 +250,24 @@ class Interface(unittest.TestCase):
         self.assertIs(u.result,original)
         np.testing.assert_allclose(u.line.ax.lines[0].get_ydata(),abs(original[0]))
 
+    def test_percentile_movie_scale(self):
+        u=self.ui;self.select("field")
+        position=(u.play_button.winfo_rootx(),u.play_button.winfo_rooty())
+        u.lo.set("2");u.hi.set("4");u.play_button.invoke()
+        limits=np.percentile(self.data[:,:,2:5],[5,95])
+        for frame in (2,3):
+            self.wait(lambda:u.frame_label.get()==f"t = {frame}")
+            norm=u.map.ax.collections[0].norm
+            np.testing.assert_allclose([norm.vmin,norm.vmax],limits)
+        u.play_button.invoke()
+        u.tabs.select(u.line);self.root.update()
+        self.assertEqual((u.profile_play.winfo_rootx(),u.profile_play.winfo_rooty()),position)
+        u.profile_play.invoke()
+        for frame in (2,3):
+            self.wait(lambda:u.frame_label.get()==f"t = {frame}")
+            np.testing.assert_allclose(u.line.ax.get_ylim(),np.percentile(self.data[0,:,2:5],[5,95]))
+        u.profile_play.invoke()
+
     def test_movie_face_cuts_and_trace(self):
         u=self.ui;self.select("field")
         u.tabs.select(u.line);self.root.update()

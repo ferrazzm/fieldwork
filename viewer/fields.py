@@ -46,6 +46,36 @@ def coordinates(ds, axes, dim, indices):
     return ds.file[name][indices] if name else np.arange(indices.start, indices.stop, indices.step or 1)
 
 
+def movie_limits(ds, selection, bounds, dimensions, fixed, contour, cancelled):
+    """Estimate linear and magnitude limits with bounded reads across the movie."""
+    first,last=bounds
+    frames=np.unique(np.linspace(first,last,min(32,last-first+1),dtype=int))
+    key=list(fixed)
+    side=64 if len(dimensions)==2 else 4096
+    for axis in dimensions:
+        count=math.ceil(ds.shape[axis]/selection.stride)
+        step=selection.stride*max(1,math.ceil(count/side))
+        key[axis]=slice(None,None,step)
+    source=ds.fields(selection.member) if selection.member else ds
+    samples=[]
+    for frame in frames:
+        if cancelled():raise InterruptedError
+        key[selection.t]=int(frame)
+        values=np.asarray(source[tuple(key)])
+        if np.iscomplexobj(values):values=np.abs(values)
+        values=values[np.isfinite(values)].astype(float,copy=False)
+        samples.append(values[values!=0] if contour else values)
+    values=np.concatenate(samples)
+    def limits(a):
+        if not a.size:return None
+        low,high=np.percentile(a,[5,95])
+        if low==high:
+            pad=abs(low)*.01 or 1.
+            return low-pad,high+pad
+        return low,high
+    return limits(values),limits(np.abs(values[values!=0]))
+
+
 def last_useful_step(ds, selection, cancelled):
     """Search the selected plane at full spatial resolution with bounded tile reads."""
     s = selection
