@@ -250,6 +250,24 @@ class Interface(unittest.TestCase):
         self.assertIs(u.result,original)
         np.testing.assert_allclose(u.line.ax.lines[0].get_ydata(),abs(original[0]))
 
+    def test_movie_face_cuts_and_trace(self):
+        u=self.ui;self.select("field")
+        u.tabs.select(u.line);self.root.update()
+        for mode,expected in (("Axial profile",self.data[0,:,:]),("Radial profile",self.data[:,0,:])):
+            u.mode_buttons[mode].invoke()
+            u.lo.set("2");u.hi.set("3");u.profile_play.invoke()
+            for step in (2,3,2):
+                self.wait(lambda:u.frame_label.get()==f"t = {step}")
+                np.testing.assert_array_equal(u.line.ax.lines[0].get_ydata(),expected[:,step])
+            u.profile_play.invoke()
+        for dataset in ("field","signal"):
+            self.select(dataset);u.tabs.select(u.line);self.root.update()
+            u.mode_buttons["Time trace"].invoke()
+            u.lo.set("1");u.hi.set("3");u.profile_play.invoke()
+            self.wait(lambda:u.frame_label.get()=="t = 2")
+            self.assertEqual(list(u.trace_marker.get_xdata()),[2,2])
+            u.profile_play.invoke();self.assertIsNone(u.movie_saved)
+
     def test_saved_dimension_label(self):
         import json
         u=self.ui;self.select("field");u.settings()
@@ -278,6 +296,10 @@ class Interface(unittest.TestCase):
         self.select("eFldM_data/E")
         self.assertEqual(u.roles,[1,None,0])
         np.testing.assert_array_equal(u.line_data()[1],values[-1])
+        u.profile_play.invoke()
+        self.wait(lambda:u.frame_label.get()=="t = 1")
+        np.testing.assert_array_equal(u.line.ax.lines[0].get_ydata(),values[1,:])
+        u.profile_play.invoke()
         u.lo.set("0");u.hi.set("1");u.compute()
         self.wait(lambda:u.result[2].end==1)
         np.testing.assert_array_equal(u.line_data()[1],values[:2].mean(0))
@@ -287,7 +309,7 @@ class Interface(unittest.TestCase):
         panel=dialog.winfo_children()[0]
         boxes=sorted((w for w in panel.winfo_children() if w.winfo_class()=="TCombobox"
                       and int(w.grid_info()["column"])==4),key=lambda w:int(w.grid_info()["row"]))
-        boxes[0].set("Time");boxes[1].set("Coordinate 1")
+        boxes[0].set("Coordinate 4");boxes[1].set("Coordinate 1")
         next(w for w in panel.winfo_children() if w.winfo_class()=="TButton").invoke()
         self.wait(lambda:u.result is not None)
         self.select("profile");self.assertEqual(u.roles,[0,None,1])

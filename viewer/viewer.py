@@ -516,22 +516,38 @@ class Viewer:
             return
         if not self.result:return
         s=self.result[2]
-        if s.t is None or self.ds.shape[s.t]<2:return
         self.movie_tab=self.tabs.select()
-        if self.movie_tab==str(self.line) and self.kind.get()=="Time trace":return
-        n=self.ds.shape[s.t]
+        trace=self.movie_tab==str(self.line) and self.kind.get()=="Time trace"
+        if s.t is None and not (trace and self.trace_only()):return
+        n=self.ds.shape[s.t if s.t is not None else s.x]
+        if n<2:return
         try:first,last=int(self.lo.get()),int(self.hi.get())
         except ValueError:first,last=-1,-1
         if not 0<=first<=last<n:
             self.status.set(f"Use 0 ≤ first ≤ last ≤ {n-1}.");return
         self.movie_bounds=(first,last) if first!=last else (0,n-1)
         self.movie_saved=self.result
+        self.movie_ylim=None
+        self.trace_marker=None
         self.play_button.configure(text="Stop movie");self.profile_play.configure(text="Stop movie")
         self.read_frame(self.movie_bounds[0])
 
     def read_frame(self,index):
         self.movie_job=None
         if self.movie_saved is not None:
+            if self.movie_tab==str(self.line) and self.kind.get()=="Time trace":
+                ax=self.line.ax
+                if ax is None:
+                    self.stop();return
+                if self.trace_marker is None or self.trace_marker.axes is not ax:
+                    self.trace_marker=ax.axvline(index,color=ACCENT,ls="--",lw=2)
+                else:self.trace_marker.set_xdata([index,index])
+                self.frame_label.set(f"t = {index}")
+                self.line.canvas.draw_idle()
+                first,last=self.movie_bounds
+                following=first if index==last else index+1
+                self.movie_job=self.root.after(120,self.read_frame,following)
+                return
             self.read_selection(replace(self.movie_saved[2],start=index,end=index))
 
     def stop(self):
@@ -879,7 +895,7 @@ class Viewer:
             x,y,label=self.line_data();trace=self.kind.get()=="Time trace"
             s=self.result[2]
             p.reset();ax=p.ax=p.fig.add_subplot()
-            playable=s.t is not None and self.ds.shape[s.t]>1 and not trace
+            playable=(s.t is not None and self.ds.shape[s.t]>1) or (self.trace_only() and self.ds.shape[0]>1)
             self.profile_play.configure(state="normal" if playable else "disabled")
             ok=np.isfinite(y) & np.isfinite(x)
             display_y=y
@@ -894,6 +910,14 @@ class Viewer:
                 if not ok.any():raise ValueError("No positive finite values for Log Y.")
                 ax.set_yscale("log")
             ax.plot(x,np.ma.array(display_y,mask=~ok),color=ACCENT,lw=1.6)
+            if self.movie_saved is not None and not trace and ok.any():
+                # Keep previous frames in view so changes in amplitude stay visible.
+                low,high=ax.get_ylim()
+                scale=ax.get_yscale()
+                if self.movie_ylim is not None and self.movie_ylim[0]==scale:
+                    low=min(low,self.movie_ylim[1]);high=max(high,self.movie_ylim[2])
+                self.movie_ylim=(scale,low,high)
+                ax.set_ylim(low,high)
             ax.set(xlabel=label,ylabel=self.value_label(self.line_log.get()))
             ax.grid(color="#dfe5ef",lw=.65);ax.set_axisbelow(True)
             has_cut=s.y is not None or trace and s.t is not None
@@ -972,8 +996,8 @@ class Viewer:
         palette=tk.StringVar(value=self.palette.get())
         ttk.Label(p,text="Contour palette").grid(row=1,column=0,sticky="w")
         ttk.Combobox(p,textvariable=palette,values=PALETTES,state="readonly",width=18).grid(row=1,column=1,sticky="w")
-        role_labels=("Coordinate 1","Coordinate 2","Time")
-        role_choices=("Coordinate 1","Coordinate 2","Coordinate 3","Time")
+        role_labels=("Coordinate 1","Coordinate 2","Coordinate 4")
+        role_choices=("Coordinate 1","Coordinate 2","Coordinate 3","Coordinate 4")
         roles=[];coords=[];fixed=[];aliases=[]
         row=2
         member=tk.StringVar(value=self.member)
@@ -1003,8 +1027,8 @@ class Viewer:
             try:
                 if roles:
                     assignments=[v.get() for v in roles]
-                    if assignments.count("Coordinate 1")!=1 or any(assignments.count(v)>1 for v in ("Coordinate 2","Time")):
-                        raise ValueError("Choose one Coordinate 1 axis and at most one Coordinate 2 and one Time axis.")
+                    if assignments.count("Coordinate 1")!=1 or any(assignments.count(v)>1 for v in ("Coordinate 2","Coordinate 4")):
+                        raise ValueError("Choose one Coordinate 1 axis and at most one Coordinate 2 and one Coordinate 4 axis.")
                     new=[assignments.index(v) if v in assignments else None for v in role_labels]
                     indices=[int(v.get()) for v in fixed]
                     if any(not 0<=v<n for v,n in zip(indices,self.ds.shape)):raise ValueError("Fixed index outside the dataset.")
