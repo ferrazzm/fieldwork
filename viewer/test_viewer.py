@@ -190,20 +190,26 @@ class Interface(unittest.TestCase):
         self.select("empty");self.assertEqual(u.result[2].end,4)
         self.assertIn("No finite nonzero",u.status.get())
 
-    def test_movie_frames_and_restore(self):
+    def test_movie_speed_and_hold_frame(self):
         u=self.ui;self.select("field")
-        original=u.result
         u.lo.set("2");u.hi.set("4");u.play_button.invoke()
         self.wait(lambda:u.frame_label.get()=="t = 2")
         np.testing.assert_array_equal(u.result[0],self.data[:,:,2].T)
         self.wait(lambda:u.frame_label.get()=="t = 3")
+        previous_job=u.movie_job
+        u.movie_speed.set(-2);u.change_movie_speed("-2")
+        self.assertEqual(u.speed_label.get(),"0.25×")
+        self.assertNotEqual(u.movie_job,previous_job)
+        rendered=u.result
+        axes=u.map.ax
         u.play_button.invoke()
-        self.assertIs(u.result,original)
+        self.assertIs(u.result,rendered)
+        self.assertIs(u.map.ax,axes)
         self.assertEqual((u.lo.get(),u.hi.get()),("2","4"))
-        self.assertFalse(u.frame_label.get())
+        self.assertEqual(u.frame_label.get(),"t = 3")
         u.play_button.invoke();u.tabs.select(u.line);self.root.update()
         self.assertIsNone(u.movie_saved)
-        self.assertIs(u.result,original)
+        self.assertIs(u.result,rendered)
 
     def test_volume_slice_and_full_grid_scroll(self):
         u=self.ui;u.file.close();u.file=None
@@ -247,8 +253,8 @@ class Interface(unittest.TestCase):
         np.testing.assert_array_equal(u.line.ax.lines[0].get_ydata(),abs(signed[:,0,2]))
         np.testing.assert_array_equal(u.line_data()[1],signed[:,0,2])
         u.profile_play.invoke()
-        self.assertIs(u.result,original)
-        np.testing.assert_allclose(u.line.ax.lines[0].get_ydata(),abs(original[0]))
+        self.assertEqual(u.frame_label.get(),"t = 2")
+        np.testing.assert_allclose(u.line.ax.lines[0].get_ydata(),abs(signed[:,0,2]))
 
     def test_percentile_movie_scale(self):
         u=self.ui;self.select("field")
@@ -285,6 +291,8 @@ class Interface(unittest.TestCase):
             self.wait(lambda:u.frame_label.get()=="t = 2")
             self.assertEqual(list(u.trace_marker.get_xdata()),[2,2])
             u.profile_play.invoke();self.assertIsNone(u.movie_saved)
+            self.assertIn(u.trace_marker,u.line.ax.lines)
+            self.assertEqual(list(u.trace_marker.get_xdata()),[2,2])
 
     def test_saved_dimension_label(self):
         import json
@@ -319,7 +327,7 @@ class Interface(unittest.TestCase):
         np.testing.assert_array_equal(u.line.ax.lines[0].get_ydata(),values[1,:])
         u.profile_play.invoke()
         u.lo.set("0");u.hi.set("1");u.compute()
-        self.wait(lambda:u.result[2].end==1)
+        self.wait(lambda:(u.result[2].start,u.result[2].end)==(0,1))
         np.testing.assert_array_equal(u.line_data()[1],values[:2].mean(0))
         self.select("other_data/E");self.assertEqual(u.roles,[0,None,1])
         u.settings()

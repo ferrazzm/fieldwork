@@ -205,14 +205,22 @@ class Viewer:
         for panel,name in ((self.map,"Contour"),(self.line,"Profile"),(self.grid,"Array table")):
             self.tabs.add(panel,text=name)
         self.frame_label=tk.StringVar()
+        self.movie_speed=tk.DoubleVar(value=0)
+        self.speed_label=tk.StringVar(value="1×")
         def movie_toolbar(panel,export_label,export):
             row=panel.controls
             leading=ttk.Frame(row);leading.grid(row=0,column=0,sticky="w")
             play=ttk.Button(row,text="Play movie",command=self.toggle_movie,state="disabled")
             play.grid(row=0,column=1,padx=10)
-            ttk.Label(row,textvariable=self.frame_label,style="Muted.TLabel").grid(row=0,column=2,sticky="w")
-            row.columnconfigure(2,weight=1)
-            ttk.Button(row,text=export_label,command=export).grid(row=0,column=3,sticky="e")
+            speed=ttk.Frame(row)
+            speed.grid(row=0,column=2,sticky="w")
+            ttk.Label(speed,text="Speed").pack(side="left")
+            ttk.Scale(speed,from_=-2,to=2,length=80,variable=self.movie_speed,
+                      command=self.change_movie_speed).pack(side="left",padx=4)
+            ttk.Label(speed,textvariable=self.speed_label,width=6).pack(side="left")
+            ttk.Label(row,textvariable=self.frame_label,style="Muted.TLabel").grid(row=0,column=3,sticky="w")
+            row.columnconfigure(3,weight=1)
+            ttk.Button(row,text=export_label,command=export).grid(row=0,column=4,sticky="e")
             return leading,play
 
         c,self.play_button=movie_toolbar(self.map,"Export field…",self.export_field)
@@ -523,8 +531,7 @@ class Viewer:
 
     def toggle_movie(self):
         if self.movie_saved is not None:
-            self.stop();self.active_tab()
-            if self.result:self.status.set(self.summary())
+            self.stop(keep_frame=True)
             return
         if not self.result:return
         s=self.result[2]
@@ -538,6 +545,7 @@ class Viewer:
         if not 0<=first<=last<n:
             self.status.set(f"Use 0 ≤ first ≤ last ≤ {n-1}.");return
         self.movie_bounds=(first,last) if first!=last else (0,n-1)
+        self.frame_label.set("")
         self.movie_saved=self.result
         self.movie_scale_cancel=None
         self.movie_scales=(None,None)
@@ -579,20 +587,37 @@ class Viewer:
                 self.line.canvas.draw_idle()
                 first,last=self.movie_bounds
                 following=first if index==last else index+1
-                self.movie_job=self.root.after(120,self.read_frame,following)
+                self.schedule_frame(following)
                 return
             self.read_selection(replace(self.movie_saved[2],start=index,end=index))
 
-    def stop(self):
+    def schedule_frame(self,index):
+        self.next_frame=index
+        delay=round(120 / (2 ** self.movie_speed.get()))
+        self.movie_job=self.root.after(delay,self.read_frame,index)
+
+    def change_movie_speed(self,value):
+        self.speed_label.set(f"{2 ** float(value):.2g}×")
+        if self.movie_job is not None:
+            self.root.after_cancel(self.movie_job)
+            self.schedule_frame(self.next_frame)
+
+    def stop(self,keep_frame=False):
         if self.cancel:self.cancel.set()
         if self.movie_saved is not None:
             if self.movie_scale_cancel:self.movie_scale_cancel.set()
             self.movie_scale_cancel=None
             if self.movie_job is not None:self.root.after_cancel(self.movie_job)
             self.serial+=1
-            self.result=self.movie_saved;self.movie_saved=self.movie_job=None
-            self.frame_label.set("");self.play_button.configure(text="Play movie");self.profile_play.configure(text="Play movie")
+            if not keep_frame:self.result=self.movie_saved
+            self.movie_saved=self.movie_job=None
+            self.play_button.configure(text="Play movie");self.profile_play.configure(text="Play movie")
+            if keep_frame:
+                label=self.frame_label.get()
+                self.status.set("Stopped · "+label if label else self.summary())
+                return
             if self.tabs.select()==str(self.map):self.draw_map()
+        self.frame_label.set("")
 
     def compute(self,find_latest=False):
         if not self.roles:return
@@ -699,7 +724,7 @@ class Viewer:
                         first,last=self.movie_bounds
                         self.frame_label.set(f"t = {s.start}")
                         following=first if s.start==last else s.start+1
-                        self.movie_job=self.root.after(120,self.read_frame,following)
+                        self.schedule_frame(following)
         except queue.Empty:pass
         self.timer=self.root.after(80,self.poll)
 
@@ -750,6 +775,7 @@ class Viewer:
     def active_tab(self):
         if not self.result:return
         tab=self.tabs.select()
+        if self.movie_saved is None and tab!=getattr(self,"movie_tab",None):self.frame_label.set("")
         if self.movie_saved is not None and tab!=self.movie_tab:self.stop()
         if tab==str(self.map):self.draw_map()
         elif tab==str(self.line):self.draw_line()
@@ -834,6 +860,7 @@ class Viewer:
         self.status.set(self.summary()+"    ·    "+self.field_readout(e.xdata,e.ydata))
 
     def change_kind(self):
+        self.frame_label.set("")
         if self.movie_saved is not None:self.stop()
         self.pending=None;self.spatial_range=None
         self.sync_cuts()
