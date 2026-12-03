@@ -197,7 +197,12 @@ class Interface(unittest.TestCase):
         np.testing.assert_array_equal(u.result[0],self.data[:,:,2].T)
         self.wait(lambda:u.frame_label.get()=="t = 3")
         previous_job=u.movie_job
-        u.movie_speed.set(-2);u.change_movie_speed("-2")
+        slider=u.map.speed_slider
+        x,y=slider.coords()
+        slider.event_generate("<ButtonPress-1>",x=x,y=y)
+        slider.event_generate("<B1-Motion>",x=0,y=y)
+        slider.event_generate("<ButtonRelease-1>",x=0,y=y)
+        self.assertEqual(u.line.speed_slider.get(),-2)
         self.assertEqual(u.speed_label.get(),"0.25×")
         self.assertNotEqual(u.movie_job,previous_job)
         rendered=u.result

@@ -215,9 +215,11 @@ class Viewer:
             speed=ttk.Frame(row)
             speed.grid(row=0,column=2,sticky="w")
             ttk.Label(speed,text="Speed").pack(side="left")
-            ttk.Scale(speed,from_=-2,to=2,length=80,variable=self.movie_speed,
-                      command=self.change_movie_speed).pack(side="left",padx=4)
-            ttk.Label(speed,textvariable=self.speed_label,width=6).pack(side="left")
+            panel.speed_slider=ttk.Scale(speed,style="Movie.Horizontal.TScale",from_=-2,to=2,
+                      length=self.speed_track.width(),variable=self.movie_speed,
+                      command=self.change_movie_speed)
+            panel.speed_slider.pack(side="left",padx=4)
+            ttk.Label(speed,textvariable=self.speed_label,width=5,anchor="center",style="Speed.TLabel").pack(side="left")
             ttk.Label(row,textvariable=self.frame_label,style="Muted.TLabel").grid(row=0,column=3,sticky="w")
             row.columnconfigure(3,weight=1)
             ttk.Button(row,text=export_label,command=export).grid(row=0,column=4,sticky="e")
@@ -272,6 +274,7 @@ class Viewer:
         s.map("TButton",background=[("active","#dce2f5")])
         s.configure("Primary.TButton",background=ACCENT,foreground="white",font=(self.font,10,"bold"))
         s.map("Primary.TButton",background=[("active","#343798"),("disabled","#a1a5ba")])
+        self.style_speed_slider(s)
         for edge, side in (("Vertical","top"),("Horizontal","left")):
             name=edge+".TScrollbar"
             s.layout(name,[(edge+".Scrollbar.trough",{"sticky":"nswe","children":[
@@ -306,6 +309,41 @@ class Viewer:
         s.configure("Data.Treeview",font=("Consolas" if sys.platform=="win32" else "DejaVu Sans Mono",10))
         s.configure("Treeview.Heading",background="#e5e9f4",padding=4)
         s.map("Treeview",background=[("selected","#dce3ff")],foreground=[("selected","#121645")])
+
+    def style_speed_slider(self,style):
+        dpi=self.root.winfo_fpixels("1i")/96
+        width,height=round(96*dpi),round(24*dpi)
+        self.speed_track=ImageTk.PhotoImage(Image.new("RGBA",(width,height)))
+        self.paint_speed_track(0)
+        self.speed_thumbs=[]
+        for halo in (None,"#e4e6ff","#cbd0fa"):
+            thumb=Image.new("RGBA",(96,96))
+            draw=ImageDraw.Draw(thumb)
+            if halo:draw.ellipse((4,4,91,91),fill=halo)
+            draw.ellipse((19,19,76,76),fill=ACCENT)
+            draw.ellipse((33,33,62,62),fill="white")
+            self.speed_thumbs.append(ImageTk.PhotoImage(thumb.resize((height,height),Image.Resampling.LANCZOS)))
+        normal,hover,focus=self.speed_thumbs
+        style.element_create("Movie.trough","image",self.speed_track)
+        style.element_create("Movie.slider","image",normal,("pressed",focus),("focus",focus),("active",hover))
+        style.layout("Movie.Horizontal.TScale",[("Movie.trough",{"sticky":"ew","children":[
+            ("Movie.slider",{"side":"left","sticky":""})]})])
+        style.configure("Speed.TLabel",foreground=ACCENT,background="#eeeffc",padding=(2,2),
+                        font=(self.font,9,"bold"))
+
+    def paint_speed_track(self,value):
+        width,height=self.speed_track.width(),self.speed_track.height()
+        rail=Image.new("RGBA",(4*width,4*height))
+        draw=ImageDraw.Draw(rail)
+        left,right=2*height,4*width-2*height
+        center=2*height
+        radius=max(4,round(height/3))
+        end=round(left+(right-left)*(value+2)/4)
+        draw.rounded_rectangle((left-radius,center-radius,right+radius,center+radius),
+                               radius=radius,fill="#dce1ed")
+        draw.rounded_rectangle((left-radius,center-radius,end+radius,center+radius),
+                               radius=radius,fill=ACCENT)
+        self.speed_track.paste(rail.resize((width,height),Image.Resampling.LANCZOS))
 
     def open_dialog(self):
         path=filedialog.askopenfilename(filetypes=[("HDF5 files","*.h5 *.hdf5 *.hdf *.he5"),("All files","*")])
@@ -597,6 +635,7 @@ class Viewer:
         self.movie_job=self.root.after(delay,self.read_frame,index)
 
     def change_movie_speed(self,value):
+        self.paint_speed_track(float(value))
         self.speed_label.set(f"{2 ** float(value):.2g}×")
         if self.movie_job is not None:
             self.root.after_cancel(self.movie_job)
