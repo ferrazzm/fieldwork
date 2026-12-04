@@ -1,27 +1,56 @@
 # fieldwork
 
-## Run from source
+fieldwork is a desktop viewer for large HDF5 simulation files on Windows and Ubuntu. Open a field, average a range of timesteps, then click a point on the map to inspect a spatial profile or follow that cell through time.
 
-Use Python 3.12 with Tk available. In a virtual environment run `python -m pip install -r requirements.txt` and then `python viewer/viewer.py`. From the viewer directory run `python -m unittest test_fields test_viewer` in a graphical session.
+## Download and open fieldwork
 
-## Portable release
+1. Click **[Releases](https://github.com/ferrazzm/fieldwork/releases/latest)**, also available on the right side of the repository homepage.
+2. Under **Assets**, click **fieldwork.zip**. This ZIP contains the ready-to-run app for both platforms, including Python and the required libraries.
+3. Extract the **entire ZIP** into a folder you want to keep. Open the extracted folder and launch the app for your system.
 
-Extract the entire ZIP. On 64-bit Intel or AMD Windows 10/11, open **fieldwork.exe**. On 64-bit Intel or AMD Ubuntu Desktop 22.04 or newer, open **fieldwork**, or run **bash fieldwork.sh**. After the first Ubuntu launch, fieldwork appears in the application menu with its icon. File managers supporting GIO custom icons can also show the logo on the extracted launcher. The optional `python fieldwork.py` command starts the same portable application. Both builds include the Python runtime, HDF5 reader, plotting engine and math fonts. The application starts with an empty file browser and works offline.
+| System | How to launch |
+| --- | --- |
+| Windows 10 or 11, 64-bit Intel or AMD | Double-click **fieldwork.exe**. |
+| Ubuntu Desktop 22.04 or newer, 64-bit Intel or AMD | Double-click **fieldwork**. If your file manager does not launch it, open a terminal in the extracted folder and run `bash fieldwork.sh`. |
 
-## Read a field
+## Explore your first field
 
-Open a local HDF5 file and select a dataset in the tree. Three-dimensional fields default to **(row, column, time)**, and two-dimensional profile histories to **(z, t)**. A 2D field with a dimension labelled r or y is treated as a static map. For 4D fields, the first two spatial dimensions form the contour and a slice index selects the third. A time dimension labelled t or time is detected, otherwise the final dimension is used. Use Settings to change an axis assignment, attach coordinate arrays, or set fixed indices for extra dimensions. Attached HDF5 numeric dimension scales supply physical coordinates. Unlabelled dimensions use sample indices. In Settings, enter a **Saved axis name** beside each numbered dimension. Axis roles and names are saved for the selected HDF5 group path and dimension count across files and restarts. For (time, face), set First axis to Coordinate 4 (time) and Second axis to Coordinate 1. Two-dimensional eFldM_data fields use this order by default and open at the last timestep. For (row, column, θ, t), choose Coordinate 1, Coordinate 2, Coordinate 3, and Coordinate 4 in that order. Clear a name to use the file’s label again.
+1. Click **Open file…** and choose your HDF5 file.
+2. Expand a group in **File browser** and click a numeric dataset. To find a field by name, type its prefix in **Search fields**, for example `ion_`.
+3. For a map with time, **Contour** opens on the last timestep with finite, nonzero data in the selected plane. This skips trailing empty frames from an interrupted simulation.
+4. Hover over the map to read the coordinates and field value. Click to mark a cell, then open **Profile** to inspect a cut or select **Time trace** to see how that cell changes over time.
 
-**First index** and **Last index** select a zero-based, inclusive time window. Press Apply or Enter. Both the contour and the spatial profile show the arithmetic mean of finite values at each cell across the selected time steps. Equal indices show one step. Contours open on the latest timestep containing a finite, nonzero value anywhere in the selected spatial plane. The search uses full spatial resolution even when the display is sampled. If every timestep is empty, the final timestep opens with a status message. All indices remain available for manual selection. Use the − / + buttons or mouse wheel over either endpoint to step through indices. The controls wrap at both ends without rereading a map. Press Apply (or Enter in an endpoint) to load the edited map window. Time reduction reads bounded blocks. Spatial stride samples the spatial grid for large plots, while retaining every selected time step.
+## Average a map or profile
 
-- **Contour** shows the filled 2D field over the entire plotting area. Jet is the initial palette. Cyclic palettes include twilight, twilight_shifted and hsv. Choose a different palette in Settings to save your preference. The origin is at the lower left. As in HDFCompass, the first displayed dimension forms the vertical rows and the second forms the horizontal columns. A click at horizontal index 12 and vertical index 40 selects file cell [40,12,:]. Physical coordinate arrays retain their association with the data and increase to the right and upward. Zero-valued results are white in the map and retain their numerical value in reductions. Check **Log contour** to color the absolute field value on a logarithmic scale. A time-averaged log map displays the magnitude of the signed mean. Set **Contour lines** to a number from 0 to 100 and press Enter. **Play movie** loops through individual frames between the two time indices. Equal endpoints play the full history. The movie uses a fixed color scale estimated from the 1st and 99th percentiles across the playback window. Values outside that range use the end colors. Move the Speed slider during playback to adjust the delay between frames (0.25× to 4×). Stop keeps the displayed frame and its timestep. Press Apply to return to the selected average. Clicking the map sets the point used for axial and radial profiles and the time trace.
-- **Profile** shows a horizontal (axial) or vertical (radial) cut through the time-averaged field. A (z, t) dataset yields a time-averaged axial curve directly. Use the Axial, Radial and Time trace buttons to switch views. Select **Play movie** on a spatial profile to loop through individual timesteps at the chosen cut. Spatial profile movies use fixed 1st and 99th percentile vertical limits estimated across the playback window. In Time trace, playback moves a cursor through the selected time indices. The Speed slider also controls profile and time-trace playback. Stop holds the displayed curve or trace cursor at its current timestep. Log Y displays the magnitude of the curve and Log X the magnitude of the coordinate. Readouts, means and exports retain the original values. Typing a valid cut index moves the cut automatically. A numerical time mean appears under the time trace. Spatial curves report the equal-sample mean of the displayed profile or selected interval. Clicking twice on a spatial profile measures a spatial interval. Choose **Time trace** for a signal at the selected point, click the first time index, then click the last. The second click updates the selected cell’s time mean immediately. For a map dataset, press Apply to use that range for the whole field. A standalone signal or profile history applies the picked window immediately. The shaded range marks the applied interval, and a green segment shows its mean when both endpoints differ. A standalone time vector supports the same range picking. Time-trace previews may thin the displayed samples above 150,000 time steps. The computed mean uses every selected step.
-- **Array table** displays raw HDF5 values in a scrollable grid. Opening the tab starts at row 0 and column 0 of the selected plane. Drag the horizontal or vertical scrollbar to any column or row, including after transposing. The table reads a viewport-sized block. Use **Raw timestep** to browse the time dimension independently of the averaging window. Choose dimensions for the rows and columns, or click **Transpose** to exchange them. **Indices** are always in file order; enter one per dimension to set the displayed page and fixed slice. In a (z, r, t) dataset with z and r displayed, the third index selects the raw time step. Choose General, Scientific or Fixed and set the digit count. Copy a page as tab-separated data or use Plot series to overlay raw rows or columns.
+Set **First index** and **Last index**, then click **Apply**. Indices start at zero and both endpoints count. For example, **10** through **19** averages ten timesteps. Set both boxes to **19** to inspect just frame 19. You can scroll over a box or hold **+** or **−** to change its value before applying.
 
-The toolbar on each plot supports pan, zoom and figure export. Plot labels use bundled DejaVu Sans math fonts and LaTeX-style typesetting through Matplotlib MathText. Export field saves the displayed reduced data, coordinates and time window as NPZ. Export CSV saves the active curve and its selection.
+The contour shows the time mean at each cell. The axial and radial profiles show cuts through that averaged map. For a dataset with one spatial axis and one time axis, **Profile** shows the average at each spatial position.
 
-## Verification and components
+| In the Profile tab | What you measure |
+| --- | --- |
+| **Axial** or **Radial** | A horizontal or vertical cut through the selected cell. Change the cut index to move the line. Click two points on the curve to measure the mean over that **spatial** interval. |
+| **Time trace** | The field value at one selected cell across timesteps. Click the first and last points of interest to see that cell’s **time** mean. For a map, click **Apply** to average the entire field over the same window. |
 
-The source and numerical and GUI tests are in the viewer folder. From a graphical Linux session run `bash fieldwork.sh --self-test`. The Windows console diagnostic can be run explicitly using `runtime\win\python.exe -I -B viewer\start.py --self-test`. For ordinary Windows use, fieldwork.exe starts the graphical Python runtime.
+## Adjust a plot or play a movie
 
-Includes CPython 3.12.12 (Astral python-build-standalone 20251014), h5py 3.14.0, NumPy 2.2.6, Matplotlib 3.10.6 and their dependencies. The optional Linux Xft-enabled Tk/Tcl libraries are from Debian; notices accompany the bundled libraries.
+- **Colour and scale.** Contours start with the jet palette. Choose another in **Settings → Contour palette**. For periodic data such as phase, try **twilight**. Enable **Log contour** to display the magnitude on a logarithmic scale. For a time average, fieldwork averages the signed values first. Zeros appear white and still count in the average.
+- **Contour lines.** Increase **Contour lines** to draw level curves over the colour map. Set it to zero to show only the filled contour.
+- **Playback.** In **Contour** or **Profile**, click **Play movie** to loop through the selected timesteps. For playback, equal endpoints mean the full history. Adjust **Speed** while it runs. **Stop movie** holds the visible frame, and **Apply** returns to the selected average. Contour and spatial-profile movies estimate a common scale using the 1st and 99th percentiles so frames are easier to compare.
+- **Export.** Use the plot toolbar to pan, zoom, or save a figure. **Export field…** saves the displayed field and coordinates as an NPZ file. **Export CSV…** saves the active profile.
+
+## Tell fieldwork which axis is time
+
+If you expect a map and see a time profile, or the movie advances through faces instead of timesteps, open **Settings** for that dataset. The rows follow the order of dimensions in the HDF5 file. Set **Use as** according to the layout below, then click **Save settings**.
+
+| Dimensions in file order | Set “Use as” in that order |
+| --- | --- |
+| `(x, y)` — static 2D map | Coordinate 1, Coordinate 2 |
+| `(z, r, t)` — map evolving in time | Coordinate 1, Coordinate 2, Coordinate 4 |
+| `(t, face)` — one value per face at each timestep | Coordinate 4, Coordinate 1 |
+| `(z, r, θ, t)` — volume evolving in time | Coordinate 1, Coordinate 2, Coordinate 3, Coordinate 4 |
+
+**Coordinate 4** is time. **Coordinate 3** selects the slice through a volume. In the contour, Coordinate 1 runs vertically and Coordinate 2 horizontally, following the HDFCompass row and column convention. Use **Saved axis name** to change a label. Fieldwork remembers roles and names for that group path and number of dimensions, including when you open another file.
+
+## Inspect the raw numbers
+
+Open **Array table** to inspect individual HDF5 values. It starts at row 0, column 0 of the selected plane. Use the scrollbars to move through a large array and **Raw timestep** to choose a frame independently of the plot average. **Transpose** swaps the displayed rows and columns. Choose **Scientific** or **Fixed** and set the digit count, or copy the visible page as tab-separated values for a spreadsheet.
