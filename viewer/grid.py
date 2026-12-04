@@ -39,7 +39,7 @@ def index_spinbox(parent, variable, on_step, width=6):
     def step_button(text,delta):
         button=tk.Button(box,text=text,command=lambda:change(delta),repeatdelay=340,
                          repeatinterval=80,relief="flat",borderwidth=0,width=2,
-                         background="#e9edf9",foreground="#4144b5",activebackground="#dce2f5",
+                         background="#e2f1ec",foreground="#006c66",activebackground="#c6e6db",
                          font="TkDefaultFont",highlightthickness=0,padx=4,pady=2)
         button.pack(side="left",fill="y")
     step_button("−",-1)
@@ -112,7 +112,7 @@ class ArrayGrid(ttk.Frame):
         for event in ("<MouseWheel>","<Button-4>","<Button-5>","<Shift-MouseWheel>","<Shift-Button-4>","<Shift-Button-5>"):
             self.gridview.bind(event,self.wheel)
         self.gridview.pack(fill="both",expand=True)
-        self.gridview.tag_configure("alternate",background="#f2f5fb")
+        self.gridview.tag_configure("alternate",background="#f1f6f5")
         self.gridview.bind("<Control-c>",lambda e:self.copy())
         self.labels=[];self.data=[]
         self.bind("<Map>",self.open_at_origin)

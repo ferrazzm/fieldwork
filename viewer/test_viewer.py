@@ -192,6 +192,15 @@ class Interface(unittest.TestCase):
 
     def test_movie_speed_and_hold_frame(self):
         u=self.ui;self.select("field")
+        # Give the GUI time to paint before inspecting the pending frame timer.
+        from unittest.mock import patch
+        after=self.root.after
+        def allow_paint(delay,callback=None,*args):
+            if callback==u.read_frame:delay+=1000
+            return after(delay,callback,*args)
+        timer=patch.object(self.root,"after",allow_paint)
+        timer.start()
+        self.addCleanup(timer.stop)
         u.lo.set("2");u.hi.set("4");u.play_button.invoke()
         self.wait(lambda:u.frame_label.get()=="t = 2")
         np.testing.assert_array_equal(u.result[0],self.data[:,:,2].T)

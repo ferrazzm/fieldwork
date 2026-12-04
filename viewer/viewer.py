@@ -23,12 +23,9 @@ from fields import Selection, axis_info, field, last_useful_step, movie_limits, 
 from grid import ArrayGrid, index_spinbox
 
 ASSETS=Path(__file__).resolve().parent
-INK="#1c2442"
-MUTED="#60708a"
-ACCENT="#4144b5"
-PALE="#f1f3fa"
+from appearance import INK, MUTED, TEAL as ACCENT, MIST as PALE, NAVY, PANEL, MINT, theme, header_pattern, interface_font
 PALETTES=("jet","viridis","plasma","magma","cividis","turbo","coolwarm","gray","twilight","twilight_shifted","hsv")
-mpl.rcParams.update({"mathtext.fontset":"cm","axes.formatter.use_mathtext":True,"axes.spines.top":False,
+mpl.rcParams.update({"font.family":"DejaVu Sans","mathtext.fontset":"dejavusans","mathtext.fallback":None,"axes.formatter.use_mathtext":True,"axes.spines.top":False,
                      "axes.spines.right":False,"axes.edgecolor":"#bac3d3","axes.labelcolor":INK,
                      "xtick.color":MUTED,"ytick.color":MUTED,"axes.labelsize":13,"axes.labelpad":6,
                      "figure.facecolor":"white","savefig.bbox":"tight"})
@@ -69,6 +66,13 @@ class PlotPanel(ttk.Frame):
         self.fig=Figure(figsize=(6.4,4.2),layout="constrained")
         self.canvas=FigureCanvasTkAgg(self.fig,self)
         self.toolbar=NavigationToolbar2Tk(self.canvas,self,pack_toolbar=False)
+        self.toolbar.configure(bg="#edf3f3",borderwidth=0)
+        for item in self.toolbar.winfo_children():
+            options=item.keys()
+            if "background" in options:item.configure(background="#edf3f3")
+            if "activebackground" in options:item.configure(activebackground="#c9e6de")
+            if "highlightthickness" in options:item.configure(highlightthickness=0)
+            if "relief" in options:item.configure(relief="flat")
         self.toolbar.pack(side="bottom",fill="x")
         widget=self.canvas.get_tk_widget()
         widget.pack(fill="both",expand=True)
@@ -128,24 +132,25 @@ class Viewer:
         mark=Image.open(ASSETS/"mark256.png")
         self.icon=ImageTk.PhotoImage(mark.resize((int(38*dpi),int(38*dpi)),Image.Resampling.LANCZOS))
         root.iconphoto(True,tk.PhotoImage(master=root,file=str(ASSETS/"mark128.png")))
-        top=tk.Frame(root,bg="#14182f");top.pack(fill="x")
+        top=tk.Frame(root,bg=NAVY);top.pack(fill="x")
+        header_pattern(top)
         top.columnconfigure((0,2),weight=1,uniform="header")
-        brand=tk.Frame(top,bg="#14182f");brand.grid(row=0,column=1,pady=8)
-        tk.Label(brand,image=self.icon,bg="#14182f").pack(side="left",padx=(0,8))
-        tk.Label(brand,text="fieldwork",fg="white",bg="#14182f",font=(self.font,19,"bold")).pack(side="left")
-        ttk.Button(top,text="Open file…",command=self.open_dialog,style="Primary.TButton").grid(row=0,column=2,sticky="e",padx=18,pady=9)
+        brand=tk.Frame(top,bg=NAVY);brand.grid(row=0,column=1,pady=11)
+        tk.Label(brand,image=self.icon,bg=NAVY).pack(side="left",padx=(0,8))
+        tk.Label(brand,text="fieldwork",fg="white",bg=NAVY,font=(self.font,19,"bold")).pack(side="left")
+        ttk.Button(top,text="Open file…",command=self.open_dialog,style="Header.TButton").grid(row=0,column=2,sticky="e",padx=18,pady=9)
         ttk.Label(root,textvariable=self.status,style="Status.TLabel",padding=(16,5)).pack(side="bottom",fill="x")
         body=ttk.Panedwindow(root,orient="horizontal");body.pack(fill="both",expand=True)
-        side=ttk.Frame(body,padding=(12,17));body.add(side,weight=0)
-        ttk.Label(side,text="File browser",style="Section.TLabel").pack(anchor="w")
-        ttk.Label(side,textvariable=self.filename,style="Muted.TLabel",wraplength=200).pack(anchor="w",pady=(2,10))
+        side=ttk.Frame(body,padding=(12,17),style="Sidebar.TFrame");body.add(side,weight=0)
+        ttk.Label(side,text="File browser",style="SidebarTitle.TLabel").pack(anchor="w")
+        ttk.Label(side,textvariable=self.filename,style="Sidebar.TLabel",wraplength=200).pack(anchor="w",pady=(2,10))
         self.query=tk.StringVar()
         self.search_index=None;self.search_cancel=None;self.search_matches=[]
-        ttk.Label(side,text="Search fields").pack(anchor="w")
+        ttk.Label(side,text="Search fields",style="Sidebar.TLabel").pack(anchor="w")
         self.search_entry=ttk.Entry(side,textvariable=self.query)
         self.search_entry.pack(fill="x",pady=(2,6))
         self.search_box=ttk.Frame(side)
-        self.matches=tk.Listbox(self.search_box,exportselection=False,borderwidth=0,
+        self.matches=tk.Listbox(self.search_box,bg=PANEL,fg="white",selectbackground="#304e60",selectforeground=MINT,exportselection=False,borderwidth=0,
                                 highlightthickness=0,activestyle="dotbox")
         scroll=ttk.Scrollbar(self.search_box,orient="vertical",command=self.matches.yview)
         scroll.pack(side="right",fill="y");self.matches.configure(yscrollcommand=scroll.set)
@@ -267,7 +272,7 @@ class Viewer:
 
     def style(self):
         s=ttk.Style();s.theme_use("clam")
-        self.font="Segoe UI" if sys.platform=="win32" else "DejaVu Sans"
+        self.font=interface_font(self.root)
         s.configure(".",background="white",foreground=INK,font=(self.font,10))
         s.configure("TFrame",background="white");s.configure("Bar.TFrame",background="white")
         s.configure("TButton",background="#edf0fa",borderwidth=0,padding=(10,6))
@@ -299,7 +304,7 @@ class Viewer:
         for points in (((6,3),(10,7),(6,11)),((3,5),(7,9),(11,5)),()):
             icon=Image.new("RGBA",(56,56))
             if points:
-                ImageDraw.Draw(icon).line([(4*x,4*y) for x,y in points],fill=MUTED,width=7)
+                ImageDraw.Draw(icon).line([(4*x,4*y) for x,y in points],fill="#a9c1cf",width=7)
             self.chevrons.append(ImageTk.PhotoImage(icon.resize((size,size),Image.Resampling.LANCZOS)))
         closed,opened,leaf=self.chevrons
         s.element_create("FileTree.indicator","image",closed,("user2",leaf),("user1",opened),sticky="w")
@@ -310,13 +315,15 @@ class Viewer:
         s.configure("Treeview.Heading",background="#e5e9f4",padding=4)
         s.map("Treeview",background=[("selected","#dce3ff")],foreground=[("selected","#121645")])
 
+        theme(self,s)
+
     def style_speed_slider(self,style):
         dpi=self.root.winfo_fpixels("1i")/96
         width,height=round(96*dpi),round(24*dpi)
         self.speed_track=ImageTk.PhotoImage(Image.new("RGBA",(width,height)))
         self.paint_speed_track(0)
         self.speed_thumbs=[]
-        for halo in (None,"#e4e6ff","#cbd0fa"):
+        for halo in (None,"#d6f3eb","#b6e4d7"):
             thumb=Image.new("RGBA",(96,96))
             draw=ImageDraw.Draw(thumb)
             if halo:draw.ellipse((4,4,91,91),fill=halo)
@@ -328,7 +335,7 @@ class Viewer:
         style.element_create("Movie.slider","image",normal,("pressed",focus),("focus",focus),("active",hover))
         style.layout("Movie.Horizontal.TScale",[("Movie.trough",{"sticky":"ew","children":[
             ("Movie.slider",{"side":"left","sticky":""})]})])
-        style.configure("Speed.TLabel",foreground=ACCENT,background="#eeeffc",padding=(2,2),
+        style.configure("Speed.TLabel",foreground=ACCENT,background="#e3f3ed",padding=(2,2),
                         font=(self.font,9,"bold"))
 
     def paint_speed_track(self,value):
